@@ -104,6 +104,24 @@ create table if not exists pick_items (
   why         text not null,
   watch       text
 );
+
+-- Upstate does not book. A request is a row here; the email to the person whose shortlist it is
+-- is what actually starts the booking, and their own agents carry it from there.
+create table if not exists booking_requests (
+  id          bigserial primary key,
+  user_id     bigint not null references users(id) on delete cascade,
+  property_id bigint not null references properties(id),
+  check_in    date not null,
+  check_out   date not null,
+  party       int not null default 2,
+  note        text,
+  status      text not null default 'pending',
+  error       text,
+  created_at  timestamptz not null default now(),
+  sent_at     timestamptz,
+  unique (user_id, property_id, check_in, check_out)
+);
+create index if not exists booking_requests_status on booking_requests (status);
 """
 
 

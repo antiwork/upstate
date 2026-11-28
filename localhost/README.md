@@ -170,7 +170,6 @@ Left there: Postgres, the Terraform stack, five picks a month, inns and hotels, 
 
 Each of these needs something only you have.
 
-- **No crawl has run.** It needs the three keys. Steps 2 to 4 of the build order (36 houses, the golden set, picks worth booking) are still to be earned.
-- **The AWS server has not been launched.** It needs AWS credentials. The template passes `cfn-lint`. Both containers, the web build step and the unit files were run or checked with Docker on a build machine, but the setup script has not run from start to finish on a server, and the Caddy configuration has not been loaded by Caddy. The CI job that does exactly that is written and has not run: GitHub refused to start it because of the account's billing for Actions.
+- **No crawl has run.** It needs the Brave Search and Google Places keys; Claude can come from Amazon Bedrock. Steps 2 to 4 of the build order (36 houses,- **The server runs without its agents.** The stack is up, and the setup ran on it from start to finish, with Claude on Amazon Bedrock through the server's role. CI runs the whole setup on a fresh Ubuntu on each push. The agents start once the two keys are in `sandbox/.env`, and the site moves to its domain once an A record points at the server.used to start it because of the account's billing for Actions.
 - **No phone has run the app.** The web build was driven in a browser, the iOS and Android bundles build, and `expo prebuild` makes both native projects with the icon, the splash screen and the notification icon. A build for a real phone needs an Expo account, and Android push needs a Firebase project.
 - **The app store name and the business model** are still open, as in the spec.

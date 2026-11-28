@@ -26,6 +26,26 @@ OSM + curated list ──▶ properties (new) ──▶ crawl turn (mote + haiku
   (screenshot: `docs/app.png`). Bundle
   `com.gumroad.upstate` (App ID `7JGSUZZVF7`), team `66LJACJ2U7`. Store copy in `mobile/STORE.md`.
 
+## The MCP server (the surface that matters)
+
+```sh
+python -m upstate.mcp          # newline-delimited JSON-RPC on stdin/stdout
+```
+
+Four tools, all against the same tables the page reads:
+
+| Tool | What it answers |
+|---|---|
+| `monthly_picks` | one person's shortlist for a month, with the reason and the thing to check |
+| `search_stays` | the index filtered by region, town, price ceiling and one amenity |
+| `request_booking` | records a request; **does not book** — it emails the person so their own agent can finish it |
+| `pending_requests` | what was asked for, and whether the email went out |
+
+There is no checkout, no payment and no inventory anywhere in this repo. `booking_requests` is a table
+of intents; `upstate/requests.py` validates dates, party size and that the property really has a direct
+booking path before a row exists. The mailer that flips a row to `sent` is `upstate/mail.py` — still
+open, see the tracker.
+
 ## The four things the harness needed, and where they are
 
 | Need | How it works here | File |

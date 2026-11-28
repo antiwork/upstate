@@ -40,12 +40,13 @@ export function Heart({ slug, plain = false }: { slug: string; plain?: boolean }
   );
 }
 
-const CHOICES: { value: Response; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
-  { value: 'booked', label: 'Booked', icon: 'checkmark-circle' },
-  { value: 'not_for_me', label: 'Not for me', icon: 'close-circle' },
+/** `action` is what the button says before it is chosen, `label` after: "Mark booked" becomes "Booked". */
+const CHOICES: { value: Response; label: string; action: string; icon: keyof typeof Ionicons.glyphMap }[] = [
+  { value: 'booked', label: 'Booked', action: 'Mark booked', icon: 'checkmark-circle' },
+  { value: 'not_for_me', label: 'Not for me', action: 'Not for me', icon: 'close-circle' },
 ];
 
-/** "Booked" and "Not for me", side by side, and, after a stay that was booked, the one-line verdict. */
+/** "Mark booked" and "Not for me", side by side, and, after a stay that was booked, the one-line verdict. */
 export function Respond({ slug, pick }: { slug: string; pick: Pick }) {
   const theme = useTheme();
   const { state, respond, review } = useStore();
@@ -58,7 +59,7 @@ export function Respond({ slug, pick }: { slug: string; pick: Pick }) {
   return (
     <View style={styles.all}>
       <View style={styles.choices}>
-        {CHOICES.map(({ value, label, icon }) => {
+        {CHOICES.map(({ value, label, action, icon }) => {
           const on = response === value;
           return (
             <View key={value} style={styles.choice}>
@@ -69,7 +70,7 @@ export function Respond({ slug, pick }: { slug: string; pick: Pick }) {
                 style={[styles.quiet, rounded(radius.control), { borderColor: on ? colour[value] : theme.separator, backgroundColor: on ? wash(colour[value], 0.08) : theme.card }]}>
                 {on && <Ionicons name={icon} size={17} color={colour[value]} />}
                 <Text style={[type.subhead, styles.quietText, { color: on ? colour[value] : theme.label }]} numberOfLines={1}>
-                  {label}
+                  {on ? label : action}
                 </Text>
               </Tap>
             </View>

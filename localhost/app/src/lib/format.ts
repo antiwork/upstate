@@ -26,3 +26,18 @@ export function drive(minutes: number) {
 }
 
 export const nights = (n: number) => (n === 1 ? '1 night' : `${n} nights`);
+
+const PHONE = /(\+?1[\s.-]?)?(\(?\d{3}\)?[\s.-]?)?\d{3}[\s.-]?\d{4}/;
+const EDGE = /^[\s,;:·•|()–—-]+|[\s,;:·•|()–—-]+$/g;
+
+/** "Ridge Property Management, 845-555-0102" as the name, the number as "(845) 555-0102", and the number to call. */
+export function contact(manager: string): { name: string; phone?: string; tel?: string } {
+  const found = manager.match(PHONE);
+  if (!found) return { name: manager };
+  const digits = found[0].replace(/\D/g, '').replace(/^1(?=\d{10}$)/, '');
+  const [phone, tel] =
+    digits.length === 10
+      ? [`(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`, `tel:+1${digits}`]
+      : [`${digits.slice(0, 3)}-${digits.slice(3)}`, `tel:${digits}`];
+  return { name: manager.replace(found[0], '').replace(EDGE, ''), phone, tel };
+}

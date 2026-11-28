@@ -3,24 +3,11 @@ import { StyleSheet, Text, View } from 'react-native';
 
 import { type, useTheme } from '../lib/theme';
 
-/** Dates and prices are never guessed: the lowest price the host states, or none, and the host's site for the dates. */
+/** Prices are never guessed: the lowest price the host states, or none. The dates are on the host's site, behind "Book direct". */
 export function Price({ from, stacked = false }: { from?: number | null; stacked?: boolean }) {
   const theme = useTheme();
   const amount = from == null ? 'No listed price' : `From $${Math.round(from)}`;
-  if (stacked) {
-    return (
-      <View>
-        <Text style={[type.headline, styles.amount, { color: theme.label }]}>{amount}</Text>
-        <Text style={[type.footnote, { color: theme.secondary }]}>Check dates on site</Text>
-      </View>
-    );
-  }
-  return (
-    <Text style={[type.subhead, { color: theme.secondary }]}>
-      <Text style={[type.headline, { color: theme.label }]}>{amount}</Text>
-      {' · check dates on site'}
-    </Text>
-  );
+  return <Text style={[type.headline, stacked && styles.amount, { color: theme.label }]}>{amount}</Text>;
 }
 
 /** One fact of a house: an icon, the fact, and under it what the fact is. */

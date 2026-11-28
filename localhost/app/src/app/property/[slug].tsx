@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Fact, Price, Rule } from '../../components/Facts';
@@ -9,7 +9,7 @@ import { Empty } from '../../components/Page';
 import { Photos } from '../../components/Photos';
 import { Book, Heart, Respond } from '../../components/Respond';
 import { Tap } from '../../components/Tap';
-import { drive, nights, weekendSpan } from '../../lib/format';
+import { contact, drive, nights, weekendSpan } from '../../lib/format';
 import { useStore } from '../../lib/store';
 import { radius, rounded, shadow, type, useTheme, useWide } from '../../lib/theme';
 
@@ -61,6 +61,7 @@ export default function Property() {
     );
   }
   const host = pick.booking_url.replace(/^https?:\/\/(www\.)?/, '').split('/')[0];
+  const who = contact(pick.manager);
   return (
     <View style={[styles.screen, { backgroundColor: theme.card }]}>
       <ScrollView contentContainerStyle={[styles.column, wide && styles.columnWide, { paddingBottom: 96 + insets.bottom }]}>
@@ -87,7 +88,12 @@ export default function Property() {
             </View>
             <View style={styles.words}>
               <Text style={[type.subhead, { color: theme.secondary }]}>Run by</Text>
-              <Text style={[type.headline, { color: theme.label }]}>{pick.manager}</Text>
+              {!!who.name && <Text style={[type.headline, { color: theme.label }]}>{who.name}</Text>}
+              {!!who.tel && (
+                <Text accessibilityRole="link" onPress={() => Linking.openURL(who.tel!)} numberOfLines={1} style={[type.subhead, { color: theme.tint }]}>
+                  {who.phone}
+                </Text>
+              )}
             </View>
           </View>
           <Rule />

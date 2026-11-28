@@ -12,7 +12,7 @@ import { Tap } from './Tap';
 
 /**
  * One pick: a white card lifted off the page, the photo set into it with its own corners, the drive on a plate over
- * the photo and the heart beside it, then the name, why this one, the price, and "Book direct".
+ * the photo and the heart beside it, then the name, which opens the house, why this one, the price, and "Book direct".
  */
 export function Card({ slug, pick, arrows = false }: { slug: string; pick: Pick; arrows?: boolean }) {
   const theme = useTheme();
@@ -37,7 +37,6 @@ export function Card({ slug, pick, arrows = false }: { slug: string; pick: Pick;
                 {pick.town} · Sleeps {pick.sleeps}
               </Text>
             </View>
-            <Ionicons name="chevron-forward" size={17} color={theme.tertiary} />
           </Tap>
         </Link>
         <Text style={[type.subhead, styles.why, { color: theme.label }]}>{pick.why}</Text>

@@ -21,9 +21,9 @@ function SystemTabs() {
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="saved">
         {ios ? (
-          <NativeTabs.Trigger.Icon sf={{ default: 'bookmark', selected: 'bookmark.fill' }} />
+          <NativeTabs.Trigger.Icon sf={{ default: 'heart', selected: 'heart.fill' }} />
         ) : (
-          <NativeTabs.Trigger.Icon src={<NativeTabs.Trigger.VectorIcon family={Ionicons} name="bookmark" />} />
+          <NativeTabs.Trigger.Icon src={<NativeTabs.Trigger.VectorIcon family={Ionicons} name="heart" />} />
         )}
         <NativeTabs.Trigger.Label>Saved</NativeTabs.Trigger.Label>
       </NativeTabs.Trigger>
@@ -49,7 +49,7 @@ function DrawnTabs() {
         tabBarLabelStyle: { fontSize: 10, fontWeight: '500' },
       }}>
       <Tabs.Screen name="index" options={{ title: 'Picks', tabBarIcon: icon('home', 'home-outline') }} />
-      <Tabs.Screen name="saved" options={{ title: 'Saved', tabBarIcon: icon('bookmark', 'bookmark-outline') }} />
+      <Tabs.Screen name="saved" options={{ title: 'Saved', tabBarIcon: icon('heart', 'heart-outline') }} />
     </Tabs>
   );
 }

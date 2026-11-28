@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.pyc
+cache/
+sessions/
+spill/
+.env
+*.env
+home/sessions/
+home/spill/
+eval/report-*.json
+.infrastructure/
+*.egg-info/
+.terraform/
+*.tfstate*
+infra/terraform.tfvars
+infra/.terraform.lock.hcl

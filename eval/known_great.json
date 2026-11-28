@@ -1,0 +1,9 @@
+[
+  {"name": "Scribner's Catskill Lodge", "url": "https://scribnerslodge.com", "town": "Hunter", "region": "catskills", "kind": "lodge"},
+  {"name": "Hotel Lilien", "url": "https://hotellilien.com", "town": "Tannersville", "region": "catskills", "kind": "inn"},
+  {"name": "The Arnold House", "url": "https://thearnoldhouse.com", "town": "Livingston Manor", "region": "catskills", "kind": "inn"},
+  {"name": "Kenoza Hall", "url": "https://kenozahall.com", "town": "Kenoza Lake", "region": "catskills", "kind": "lodge"},
+  {"name": "Deer Mountain Inn", "url": "https://deermountaininn.com", "town": "Tannersville", "region": "catskills", "kind": "inn"},
+  {"name": "Hutton Brickyards", "url": "https://huttonbrickyards.com", "town": "Kingston", "region": "hudson-valley", "kind": "lodge"},
+  {"name": "The Maker Hotel", "url": "https://themakerhotel.com", "town": "Hudson", "region": "hudson-valley", "kind": "lodge"}
+]

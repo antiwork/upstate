@@ -1,0 +1,6 @@
+{
+  "_comment": "Dollars per million tokens. Replace with the numbers on your invoice; the cap is enforced on tokens as well so a wrong price cannot run away.",
+  "claude-haiku-5-5": {"in": 1.0, "out": 5.0, "read": 0.1, "write": 1.25},
+  "claude-sonnet-5-5": {"in": 3.0, "out": 15.0, "read": 0.3, "write": 3.75},
+  "claude-opus-5-5": {"in": 15.0, "out": 75.0, "read": 1.5, "write": 18.75}
+}

@@ -11,7 +11,7 @@ region, `claude-haiku-5-5` for the index and `claude-opus-5-5` for the picks.
 | Candidates seeded (`seed --region catskills`) | 139 — 127 from OSM with a website or phone, 12 curated |
 | Crawl turns | 22, six candidates each, `haiku-5-5` at `effort: low` |
 | Pages attempted | 128 |
-| Stored (bookable direct) | **58** |
+| Stored (bookable direct) | **58** accepted, 51 unique after dedupe by site |
 | Rejected with a reason | 70 |
 | Tokens | 1.71M |
 | Dollars | **$0.99** |

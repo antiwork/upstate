@@ -7,10 +7,17 @@ import argparse
 import html
 import json
 import os
+import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import db
+from . import db, photos
+
+PHOTO_DIR = Path(os.environ.get("UPSTATE_CACHE", Path(__file__).resolve().parent.parent / "cache")) / "photos"
+PUBLIC_BASE = os.environ.get("UPSTATE_PUBLIC_BASE", "").rstrip("/")
+PHOTO_NAME = re.compile(r"^[0-9a-f]{16}\.(jpg|png|webp|avif)$")
+TYPES = {"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp", "avif": "image/avif"}
 
 CSS = """
 :root{--ink:#14140f;--paper:#faf8f4;--muted:#6d6a5f;--line:#e2ddd2;--accent:#2f4a3a}
@@ -23,6 +30,12 @@ h1 em{font-style:normal;color:var(--accent)}
 .lede{color:var(--muted);max-width:60ch;margin:0 0 4px}
 main{max-width:980px;margin:0 auto;padding:18px 28px 80px}
 .card{display:grid;grid-template-columns:1fr;gap:6px;padding:26px 0;border-top:1px solid var(--line)}
+.hero{width:100%;max-height:340px;object-fit:cover;border-radius:12px;display:block;margin:0 0 14px;background:#ece7dc}
+.thumbs{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0 0}
+.thumbs img{width:92px;height:68px;object-fit:cover;border-radius:8px;display:block}
+.thumbs figure{margin:0;position:relative}
+.thumbs figcaption{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin-top:3px}
+.plan{outline:2px solid var(--accent)}
 .card h2{font-size:25px;margin:0;letter-spacing:-.01em}
 .meta{font:13px/1.4 ui-sans-serif,system-ui;letter-spacing:.03em;color:var(--muted);text-transform:uppercase}
 .why{margin:8px 0 0;font-size:18px}
@@ -89,6 +102,15 @@ Prices are what the site said when it was read; confirm before booking.</footer>
     return page("Upstate", body)
 
 
+def thumb(shot, name, label=""):
+    """One small picture. `label` is what a reader needs when the picture is not another angle."""
+    cls = 'plan' if (shot.get("floor_plan") or shot.get("site_map")) else ''
+    cap = f'<figcaption>{html.escape(label)}</figcaption>' if label else ''
+    alt = html.escape(shot.get("alt") or name)
+    return (f'<figure><img class="{cls}" src="/photo/{html.escape(shot["file"])}" alt="{alt}" '
+            f'loading="lazy">{cap}</figure>')
+
+
 def user_page(uid):
     with db.connect() as conn:
         user = conn.execute("select * from users where id = %s", (uid,)).fetchone()
@@ -103,10 +125,24 @@ def user_page(uid):
         town = it["town"] or ""
         link = it["booking_url"] or it["url"] or ""
         watch = f'<p class="watch"><b>Watch</b> · {html.escape(it["watch"])}</p>' if it["watch"] else ""
+        shots = [x for x in (it.get("photos") or []) if isinstance(x, dict) and x.get("file")]
+        plans = [x for x in shots if x.get("floor_plan")]
+        maps = [x for x in shots if x.get("site_map")]
+        plain = [x for x in shots if not x.get("floor_plan") and not x.get("site_map")]
+        hero = ""
+        if plain or plans:
+            first = (plain or plans)[0]
+            hero = (f'<img class="hero" src="/photo/{html.escape(first["file"])}" '
+                    f'alt="{html.escape(first.get("alt") or it["name"])}" loading="lazy">')
+        thumbs = ([thumb(x, it["name"]) for x in plain[1:5]] + [thumb(x, it["name"], "Floor plan") for x in plans[:1]]
+                  + [thumb(x, it["name"], "Site map") for x in maps[:1]])
+        plan_row = ("<p class=\"watch\"><b>Floor plan</b> · the page mentions one, no picture to show</p>"
+                    if not plans and it.get("floor_plan_possible") and not it.get("floor_plan") else "")
+        gallery = f'<div class="thumbs">{"".join(thumbs)}</div>' if thumbs else ""
         cards.append(f"""<div class="card"><div class="rank">{it["rank"]:02d}</div><div>
-<h2>{html.escape(it["name"])}</h2>
+{hero}<h2>{html.escape(it["name"])}</h2>
 <div class="meta">{html.escape(town)} · {html.escape(it["kind"] or "stay")} · {money(it)}</div>
-<p class="why">{html.escape(it["why"])}</p>{watch}
+<p class="why">{html.escape(it["why"])}</p>{watch}{plan_row}{gallery}
 <a class="book" href="{html.escape(link)}" rel="noopener">Book direct</a></div></div>""")
     body = f"""<header><div class="kicker">{html.escape(month_label(pick["month"]))} · {html.escape(user["home_base"])}</div>
 <h1>{html.escape(user["name"])}, five for <em>{html.escape(month_label(pick["month"]))}</em>.</h1>
@@ -128,10 +164,16 @@ class Handler(BaseHTTPRequestHandler):
             if not pick:
                 return self.send(404, json.dumps({"error": "no picks"}), "application/json")
             payload = {"user": uid, "month": pick["month"], "note": pick["note"], "model": pick["model"],
-                       "picks": [{k: it[k] for k in ("rank", "id", "name", "town", "kind", "price_min", "price_max",
-                                                     "amenities", "why", "watch", "booking_url", "url")}
+                       "picks": [{**{k: it[k] for k in ("rank", "id", "name", "town", "kind", "price_min", "price_max",
+                                                        "amenities", "why", "watch", "booking_url", "url")},
+                                  "photos": photos.for_api(it.get("photos"), PUBLIC_BASE),
+                                  "floor_plan": next((photos.public_url(x["file"], PUBLIC_BASE)
+                                                      for x in (it.get("photos") or [])
+                                                      if x.get("floor_plan")), None)}
                                  for it in items]}
             return self.send(200, json.dumps(payload, default=str), "application/json")
+        if url.path.startswith("/photo/"):
+            return self.photo(url.path.rsplit("/", 1)[-1])
         if url.path == "/":
             return self.send(200, home())
         if url.path.startswith("/u/"):
@@ -142,6 +184,18 @@ class Handler(BaseHTTPRequestHandler):
             body = user_page(uid)
             return self.send(200, body) if body else self.send(404, "no such person", "text/plain")
         self.send(404, "not found", "text/plain")
+
+    def photo(self, name):
+        """A mirrored picture, served from disk. Cached hard: the name is a hash of the bytes."""
+        if not PHOTO_NAME.match(name or "") or not (PHOTO_DIR / name).is_file():
+            return self.send(404, "not found", "text/plain")
+        data = (PHOTO_DIR / name).read_bytes()
+        self.send_response(200)
+        self.send_header("content-type", TYPES.get(name.rsplit(".", 1)[-1], "application/octet-stream"))
+        self.send_header("content-length", str(len(data)))
+        self.send_header("cache-control", "public, max-age=604800, immutable")
+        self.end_headers()
+        self.wfile.write(data)
 
     def send(self, code, body, ctype="text/html; charset=utf-8"):
         data = body.encode() if isinstance(body, str) else body

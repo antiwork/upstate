@@ -117,6 +117,57 @@ make sense, or a direct booking with no booking path are all refused with a fixa
 Because each turn is a fresh session with a fresh context, cost grows with the batch, not with the
 index. The prompt is ~1.3k characters; the page text is the only thing that grows.
 
+## Photos, and a floor plan when a page has one
+
+A travel pick without a picture is a line of text, so photos are part of the index, not a nicety. They
+are **not** the model's job: a picture is a URL a page declares, and a model reading prose cannot see
+one. `upstate/photos.py` reads the raw HTML (the crawl's page text has no images left in it) and takes
+what the page says about itself:
+
+1. `og:image` / `twitter:image`, the image the page chose to represent itself
+2. JSON-LD `image`, which property sites use for structured data
+3. `background-image` in CSS — where a WordPress theme usually hides the hero
+4. `<img>` and `<picture><source>` (with `srcset` giving the widest candidate, and `data-src` for lazy ones)
+
+Then it drops what is not a photo: anything named like a logo, sprite, icon, badge or the Squarespace
+`Background.jpg` spacer; anything under 800×500; anything whose shape is not a photograph (aspect
+between 0.45 and 2.6 — a 2,500×6,250 blank column wins any sort by pixels and then renders as an empty
+cream field where the hero should be). Sizes are read from the file's own header (PNG, JPEG, WEBP), so
+these are the real numbers, not the tag's opinion. Photos are ordered **most photograph-shaped, then
+biggest**, and a property that only has small pictures falls back to a lower size floor rather than
+shipping an empty card.
+
+Each kept photo is **mirrored** to `cache/photos/` under the sha1 of its bytes and served from
+`/photo/<hash>.<ext>` with `immutable` caching. The app never hotlinks a resort's server, and a photo
+does not become a broken frame the day they reorganise their site.
+
+**Floor plans.** Every page is checked for one (`floor plan`, `floorplan`, `layout`). If a page mentions
+a floor plan but no image is named as one, the property is marked `floor_plan_possible` instead of
+inventing a link. A site or property map (`property map`, `cabin map`, `resort plan`, `-map-` in a URL) is
+captured the same way and labelled **Site map**, because for a campground that is the useful picture.
+
+Coverage after the first backfill (28 Nov 2026, 51 stored Catskills properties):
+
+| | |
+|---|---|
+| Properties with photos | **51 of 51** |
+| Photos mirrored | 313 (up to 12 each) |
+| With a floor plan | 0 — no Catskills property in the index publishes one |
+| With a site map | 1 (Woodstock Way Hotel) |
+
+```sh
+python -m upstate.cli photos --limit 60 --per-property 12   # backfill, resumable: only rows with no photos
+```
+
+`home/bin/crawl.sh` runs it after every index turn, so anything new gets its pictures in the same cron
+that found it. The same data reaches clients: `/api/picks` and the MCP `monthly_picks` / `search_stays`
+tools return `photos: [{url, alt, floor_plan, site_map, width, height}]`, plus `floor_plan` and
+`site_map`.
+
+Not done yet: the mirrored files live in `cache/` on the host that runs the crawler. A real deploy needs
+them in S3 (or baked into the image) with `/photo/<hash>` reading from there — the hash in the name makes
+that a copy, not a rewrite.
+
 ## Picks
 
 `upstate.picks` builds the shelf deterministically (direct booking only, in budget, not already

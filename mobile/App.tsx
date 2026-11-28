@@ -2,6 +2,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Image,
   Linking,
   Pressable,
   RefreshControl,
@@ -28,6 +29,8 @@ type Pick = {
   watch: string;
   booking_url: string | null;
   url: string;
+  photos: { url: string; alt: string; floor_plan: boolean }[];
+  floor_plan: string | null;
 };
 
 type Picks = {
@@ -112,6 +115,16 @@ export default function App() {
           </Text>
           <Text style={styles.detailTitle}>{detail.name}</Text>
           <Text style={styles.price}>{price(detail)}</Text>
+          {detail.photos.length > 0 && (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.gallery}>
+              {detail.photos.map((photo) => (
+                <View key={photo.url} style={styles.shotWrap}>
+                  <Image source={{ uri: photo.url }} style={styles.shot} accessibilityLabel={photo.alt || detail.name} />
+                  {photo.floor_plan && <Text style={styles.planTag}>Floor plan</Text>}
+                </View>
+              ))}
+            </ScrollView>
+          )}
           <Text style={styles.why}>{detail.why}</Text>
           {detail.amenities.length > 0 && <Text style={styles.amenities}>{detail.amenities.join(' · ')}</Text>}
           <View style={styles.watchBox}>
@@ -139,6 +152,9 @@ export default function App() {
         <Text style={styles.note}>{data.note}</Text>
         {data.picks.map((p) => (
           <Pressable key={p.id} style={styles.card} onPress={() => setOpen(p.id)}>
+            {p.photos.length > 0 && (
+              <Image source={{ uri: p.photos[0].url }} style={styles.cardPhoto} accessibilityLabel={p.photos[0].alt || p.name} />
+            )}
             <View style={styles.cardHead}>
               <Text style={styles.rank}>{p.rank}</Text>
               <View style={{ flex: 1 }}>
@@ -178,6 +194,11 @@ const styles = StyleSheet.create({
     marginBottom: 12,
   },
   cardHead: { flexDirection: 'row', gap: 12, marginBottom: 8 },
+  cardPhoto: { width: '100%', height: 176, borderRadius: 10, marginBottom: 12, backgroundColor: '#efe7da' },
+  gallery: { marginBottom: 18 },
+  shotWrap: { marginRight: 8 },
+  shot: { width: 232, height: 156, borderRadius: 10, backgroundColor: '#efe7da' },
+  planTag: { fontSize: 11, letterSpacing: 1, textTransform: 'uppercase', color: '#8a4b2a', marginTop: 4 },
   rank: { fontSize: 15, color: '#8a4b2a', fontWeight: '700', width: 18 },
   name: { fontSize: 19, fontWeight: '600', color: '#241c15' },
   sub: { fontSize: 13, color: '#7a6d60', marginTop: 2 },

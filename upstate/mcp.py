@@ -12,11 +12,13 @@ Run it with `python -m upstate.mcp` and point an MCP client at that command. Tra
 newline-delimited JSON-RPC 2.0 on stdin/stdout, which is what every MCP client speaks.
 """
 import json
+import os
 import sys
 
-from upstate import db, requests
+from upstate import db, photos, requests
 
 PROTOCOL_VERSION = "2025-06-18"
+PUBLIC_BASE = os.environ.get("UPSTATE_PUBLIC_BASE", "").rstrip("/")
 SERVER = {"name": "upstate", "version": "0.2.0"}
 
 TOOLS = [
@@ -109,6 +111,12 @@ def tool_monthly_picks(args):
                 "price_min": i["price_min"],
                 "price_max": i["price_max"],
                 "amenities": i["amenities"],
+                "photos": photos.for_api(i.get("photos"), PUBLIC_BASE),
+                "floor_plan": next((photos.public_url(x["file"], PUBLIC_BASE) for x in (i.get("photos") or [])
+                                    if x.get("floor_plan")), None),
+                "site_map": next((photos.public_url(x["file"], PUBLIC_BASE) for x in (i.get("photos") or [])
+                                  if x.get("site_map")), None),
+                "floor_plan_possible": bool(i.get("floor_plan_possible")),
                 "why": i["why"],
                 "watch": i["watch"],
                 "booking_url": i["booking_url"] or i["url"],
@@ -119,7 +127,8 @@ def tool_monthly_picks(args):
 
 
 def tool_search_stays(args):
-    sql = """select id, name, town, region, kind, price_min, price_max, sleeps, amenities, booking_url, url
+    sql = """select id, name, town, region, kind, price_min, price_max, sleeps, amenities, booking_url, url,
+                    photos, floor_plan
              from properties where status = 'done' and direct_booking is true"""
     params = {"limit": min(int(args.get("limit") or 20), 100)}
     if args.get("region"):
@@ -137,7 +146,10 @@ def tool_search_stays(args):
     sql += " order by coalesce(price_min, 100000), name limit %(limit)s"
     with db.connect() as conn:
         rows = conn.execute(sql, params).fetchall()
-    return {"count": len(rows), "stays": rows}
+    stays = [{**row, "photos": photos.for_api(row.get("photos"), PUBLIC_BASE),
+              "floor_plan": next((photos.public_url(x["file"], PUBLIC_BASE) for x in (row.get("photos") or [])
+                                  if x.get("floor_plan")), row.get("floor_plan"))} for row in rows]
+    return {"count": len(stays), "stays": stays}
 
 
 def tool_request_booking(args):

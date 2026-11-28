@@ -34,6 +34,10 @@ create table if not exists properties (
   sleeps        int,
   bedrooms      int,
   amenities     text[] not null default '{}',
+  photos        jsonb not null default '[]',
+  floor_plan    text,
+  floor_plan_possible boolean not null default false,
+  site_map      text,
   summary       text,
   why_good      text,
   season_note   text,
@@ -129,10 +133,64 @@ def connect():
     return psycopg.connect(DATABASE_URL, row_factory=dict_row, autocommit=True)
 
 
+MIGRATIONS = (
+    "alter table properties add column if not exists photos jsonb not null default '[]'",
+    "alter table properties add column if not exists floor_plan text",
+    "alter table properties add column if not exists floor_plan_possible boolean not null default false",
+    "alter table properties add column if not exists site_map text",
+)
+
+
 def init():
     with connect() as conn:
         conn.execute(SCHEMA)
+        for statement in MIGRATIONS:
+            conn.execute(statement)  # psycopg3 sends one statement per execute, so they go one by one
     return DATABASE_URL
+
+
+def save_photos(property_id, photos, floor_plan=None, possible=False, site_map=None):
+    """The photos mirrored for one property, the floor plan if the page named one, and whether the page
+    merely mentioned a floor plan (so nobody has to guess later which of the two happened)."""
+    from psycopg.types.json import Jsonb
+
+    with connect() as conn:
+        row = conn.execute(
+            "update properties set photos = %s, floor_plan = %s, floor_plan_possible = %s, site_map = %s "
+            "where id = %s returning id",
+            (Jsonb(list(photos or [])), floor_plan, bool(possible), site_map, property_id)).fetchone()
+    if not row:
+        raise LookupError(f"no property {property_id}")
+    return row["id"]
+
+
+def needing_photos(region=None, limit=200):
+    """Stored properties with a URL and no photo yet, oldest first, so a backfill can be resumed."""
+    sql = """select id, key, name, url from properties
+             where status = 'done' and coalesce(url, '') <> ''
+               and coalesce(jsonb_array_length(photos), 0) = 0"""
+    params = {"limit": limit}
+    if region:
+        sql += " and region = %(region)s"
+        params["region"] = region
+    sql += " order by id limit %(limit)s"
+    with connect() as conn:
+        return conn.execute(sql, params).fetchall()
+
+
+def photo_stats(region=None):
+    """How many stored properties have photos, a floor plan, or only a mention of one."""
+    sql = """select count(*) as total,
+                    count(*) filter (where jsonb_array_length(photos) > 0) as with_photos,
+                    count(*) filter (where floor_plan is not null) as with_floor_plan,
+                    coalesce(sum(jsonb_array_length(photos)), 0) as photos_total
+             from properties where status = 'done'"""
+    params = {}
+    if region:
+        sql += " and region = %(region)s"
+        params["region"] = region
+    with connect() as conn:
+        return dict(conn.execute(sql, params).fetchone())
 
 
 def domain(url):

@@ -36,6 +36,24 @@ def users(args):
             print(row["id"])
 
 
+def photos_cmd(args):
+    """Mirror the photos of the properties that have none, and record a floor plan when the page names one."""
+    from . import fetch, photos as photos_mod
+
+    rows = db.needing_photos(region=args.region, limit=args.limit)
+    for row in rows:
+        text = fetch.read_cached(row["key"]) or ""
+        got = photos_mod.collect(row["key"], row["url"], page_text=text, limit=args.per_property)
+        if got["photos"]:
+            db.save_photos(row["id"], got["photos"], got["floor_plan"], got.get("floor_plan_possible"),
+                           got.get("site_map"))
+        print(json.dumps({"id": row["id"], "name": row["name"], "photos": len(got["photos"]),
+                          "floor_plan": bool(got["floor_plan"]), "site_map": bool(got.get("site_map")),
+                          "floor_plan_possible": got.get("floor_plan_possible"),
+                          "error": got.get("error")}, default=str), flush=True)
+    print(json.dumps(db.photo_stats(args.region), indent=2, default=str))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="upstate")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -53,6 +71,12 @@ def main(argv=None):
     sub.add_parser("users", help="the ids of the people to pick for").set_defaults(fn=users)
     sub.add_parser("report", help="what the index and the runs cost and produced").set_defaults(
         fn=lambda a: print(json.dumps(report_mod.report(), indent=2, default=str)))
+
+    p = sub.add_parser("photos", help="mirror photos (and a floor plan) for properties that have none")
+    p.add_argument("--region", default=None)
+    p.add_argument("--limit", type=int, default=200)
+    p.add_argument("--per-property", type=int, default=8)
+    p.set_defaults(fn=photos_cmd)
 
     p = sub.add_parser("user", help="add a person to pick for")
     p.add_argument("--name", required=True)

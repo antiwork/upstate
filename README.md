@@ -17,6 +17,14 @@ OSM + curated list ──▶ properties (new) ──▶ crawl turn (mote + haiku
                         picks / pick_items ──▶ web page, /api/picks
 ```
 
+## Live now (28 Nov 2026)
+
+- **Web:** <https://upstate.gumroad.dev/u/1> — the December shortlist, served by this machine through a
+  Cloudflare Tunnel named `upstate-web` (`upstate.gumroad.dev` → `e41ad174-….cfargotunnel.com`, proxied).
+  It is a laptop behind the tunnel, so treat it as the beta host; the Terraform stack is the production one.
+- **App:** `mobile/` — Expo, one list and one detail screen, reading `/api/picks?user=1`. Bundle
+  `com.gumroad.upstate` (App ID `7JGSUZZVF7`), team `66LJACJ2U7`. Store copy in `mobile/STORE.md`.
+
 ## The four things the harness needed, and where they are
 
 | Need | How it works here | File |

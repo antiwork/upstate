@@ -2,9 +2,13 @@
 when it is installed (the state tests are skipped without it).
 
     python3 -m unittest discover tests"""
+import base64
+import importlib.machinery
+import importlib.util
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -12,6 +16,8 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+import zlib
+from unittest import mock
 from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -598,11 +604,147 @@ class Front(unittest.TestCase):
         self.assertEqual([(c, p, a) for c, p, a in seen], [("GET", "/v1/state?user=robin", "Bearer " + "m" * 16), ("PATCH", "/v1/state?user=robin", "Bearer " + "m" * 16)])
 
 
+def frame(headers, payload):
+    """One message of an AWS event stream with string headers, as Bedrock sends it."""
+    raw = b"".join(bytes([len(name)]) + name.encode() + b"\x07" + struct.pack(">H", len(value)) + value.encode() for name, value in headers.items())
+    prelude = struct.pack(">II", 16 + len(raw) + len(payload), len(raw))
+    message = prelude + struct.pack(">I", zlib.crc32(prelude)) + raw + payload
+    return message + struct.pack(">I", zlib.crc32(message))
+
+
+def chunk(event):
+    return frame({":message-type": "event", ":event-type": "chunk", ":content-type": "application/json"},
+                 json.dumps({"bytes": base64.b64encode(json.dumps(event).encode()).decode()}).encode())
+
+
+class ModelRelay(unittest.TestCase):
+    """deploy/model-relay between mote and a fake Bedrock: the token, the body Bedrock takes, its stream, its errors."""
+    TOKEN = "t" * 48
+    ASK = {"model": "claude-haiku-5-5", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]}
+
+    @classmethod
+    def setUpClass(cls):
+        loader = importlib.machinery.SourceFileLoader("model_relay", str(ROOT / "deploy" / "model-relay"))
+        cls.relay = importlib.util.module_from_spec(importlib.util.spec_from_loader("model_relay", loader))
+        loader.exec_module(cls.relay)
+
+    def setUp(self):
+        self.seen, self.answer = [], (200, {"Content-Type": "application/json"}, b"{}")
+        self.sign = lambda url, data, headers: {**headers, "Authorization": "signed"}
+        test = self
+
+        class Bedrock(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                test.seen.append((self.path, self.headers.get("Authorization"), body))
+                status, headers, data = test.answer
+                self.send_response(status)
+                for name, value in headers.items():
+                    self.send_header(name, value)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        self.bedrock = ThreadingHTTPServer(("127.0.0.1", 0), Bedrock)
+        self.server = self.relay.server(("127.0.0.1", 0), self.TOKEN, "us-east-2", base=f"http://127.0.0.1:{self.bedrock.server_address[1]}",
+                                        sign=lambda url, data, headers: self.sign(url, data, headers))
+        for httpd in (self.bedrock, self.server):
+            threading.Thread(target=httpd.serve_forever, daemon=True).start()
+            self.addCleanup(httpd.server_close)
+            self.addCleanup(httpd.shutdown)
+
+    def call(self, body, headers=None):
+        url = f"http://127.0.0.1:{self.server.server_address[1]}/v1/messages"
+        request = urllib.request.Request(url, json.dumps(body).encode(), {"x-api-key": self.TOKEN, **(headers or {})})
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return response.status, response.read()
+        except urllib.error.HTTPError as error:
+            with error:
+                return error.code, error.read()
+
+    def test_a_model_name_gets_the_global_profile_and_an_exception_its_status(self):
+        self.assertEqual(self.relay.model_id("claude-opus-5-5"), "global.anthropic.claude-opus-5-5")
+        self.assertEqual(self.relay.model_id("us.anthropic.claude-haiku-5-5"), "us.anthropic.claude-haiku-5-5")
+        self.assertEqual(self.relay.exception("ValidationException:http://internal.amazon.com/coral/"), (400, "invalid_request_error"))
+        self.assertEqual(self.relay.exception("modelStreamErrorException"), (500, "api_error"))
+        self.assertEqual(self.relay.exception("", 503), (503, "api_error"))
+
+    def test_a_call_reaches_bedrock_in_the_form_it_takes(self):
+        self.answer = (200, {"Content-Type": "application/json"}, json.dumps({"type": "message", "content": [{"type": "text", "text": "ok"}]}).encode())
+        status, data = self.call(self.ASK, {"anthropic-beta": "a, b"})
+        self.assertEqual((status, json.loads(data)["content"][0]["text"]), (200, "ok"))
+        self.assertEqual(self.seen, [("/model/global.anthropic.claude-haiku-5-5/invoke", "signed", {
+            "max_tokens": 8, "messages": self.ASK["messages"], "anthropic_version": "bedrock-2023-05-31", "anthropic_beta": ["a", "b"]})])
+
+    def test_a_stream_comes_out_as_server_sent_events(self):
+        start, delta = {"type": "message_start", "message": {"id": "m"}}, {"type": "content_block_delta", "delta": {"text": "ok"}}
+        refusal = frame({":message-type": "exception", ":exception-type": "throttlingException", ":content-type": "application/json"},
+                        json.dumps({"message": "Too many tokens"}).encode())
+        self.answer = (200, {"Content-Type": "application/vnd.amazon.eventstream"}, chunk(start) + chunk(delta) + refusal)
+        status, data = self.call({**self.ASK, "stream": True})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.seen[0][0], "/model/global.anthropic.claude-haiku-5-5/invoke-with-response-stream")
+        self.assertNotIn("stream", self.seen[0][2])
+        events = [block.split("\n") for block in data.decode().strip().split("\n\n")]
+        self.assertEqual([lines[0] for lines in events], ["event: message_start", "event: content_block_delta", "event: error"])
+        self.assertEqual([json.loads(lines[1].removeprefix("data: ")) for lines in events[:2]], [start, delta])
+        self.assertEqual(json.loads(events[2][1].removeprefix("data: "))["error"], {"type": "rate_limit_error", "message": "Bedrock: Too many tokens"})
+
+    def test_an_error_of_bedrock_is_an_error_of_the_messages_api(self):
+        for status, name, expected in ((429, "ThrottlingException:http://internal.amazon.com/coral/", (429, "rate_limit_error")),
+                                       (400, "ValidationException", (400, "invalid_request_error")),
+                                       (503, "ServiceUnavailableException", (529, "overloaded_error"))):
+            self.answer = (status, {"Content-Type": "application/json", "x-amzn-ErrorType": name}, json.dumps({"message": "no"}).encode())
+            code, data = self.call(self.ASK)
+            self.assertEqual((code, json.loads(data)["error"]), (expected[0], {"type": expected[1], "message": "Bedrock: no"}))
+
+    def test_only_its_token_passes(self):
+        self.answer = (200, {"Content-Type": "application/json"}, b"{}")
+        for headers in ({"x-api-key": "t" * 47}, {"x-api-key": ""}):
+            status, data = self.call(self.ASK, headers)
+            self.assertEqual((status, json.loads(data)["error"]["type"]), (401, "authentication_error"))
+        self.assertEqual(self.seen, [])
+        request = urllib.request.Request(f"http://127.0.0.1:{self.server.server_address[1]}/v1/messages", json.dumps(self.ASK).encode(),
+                                         {"Authorization": "Bearer " + self.TOKEN})
+        with urllib.request.urlopen(request, timeout=10) as response:
+            self.assertEqual(response.status, 200)
+
+    def test_a_server_without_a_role_says_so_and_sends_nothing(self):
+        def sign(url, data, headers):
+            raise PermissionError("this server has no AWS credentials: give it the role of deploy/aws.yaml")
+
+        self.sign = sign
+        status, data = self.call(self.ASK)
+        self.assertEqual((status, json.loads(data)["error"]["type"]), (403, "permission_error"))
+        self.assertIn("deploy/aws.yaml", json.loads(data)["error"]["message"])
+        self.assertEqual(self.seen, [])
+
+    @unittest.skipUnless(importlib.util.find_spec("botocore"), "botocore is not installed")
+    def test_the_role_signs_for_bedrock_in_its_region(self):
+        nowhere = str(HOME / "no-aws-files-here")
+        url = "https://bedrock-runtime.us-east-2.amazonaws.com/model/global.anthropic.claude-haiku-5-5/invoke"
+        with mock.patch.dict(os.environ, {"AWS_SHARED_CREDENTIALS_FILE": nowhere, "AWS_CONFIG_FILE": nowhere, "AWS_EC2_METADATA_DISABLED": "true"}):
+            for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE", "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+                         "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_WEB_IDENTITY_TOKEN_FILE"):
+                os.environ.pop(name, None)
+            with self.assertRaises(PermissionError):
+                self.relay.role("us-east-2")(url, b"{}", {"Content-Type": "application/json"})
+            os.environ.update(AWS_ACCESS_KEY_ID="AKIDEXAMPLE", AWS_SECRET_ACCESS_KEY="s" * 40)
+            headers = self.relay.role("us-east-2")(url, b"{}", {"Content-Type": "application/json"})
+        self.assertTrue(headers["Authorization"].startswith("AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/"))
+        self.assertIn("/us-east-2/bedrock/aws4_request", headers["Authorization"])
+        self.assertIn("X-Amz-Date", headers)
+
+
 class NothingIsHardcoded(unittest.TestCase):
     def test_no_script_names_a_region_or_a_home_base(self):
         # The home base comes from the region file itself, so no name of a place is written into this test either.
         places = {str(lib.read(f / "region.md")[0]["home_base"]).split(",")[0].lower() for f in (ROOT / "home" / "regions").iterdir()}
-        for path in [*(ROOT / "home" / "skills" / "localhost").glob("*.py"), ROOT / "bin" / "tick", ROOT / "bin" / "front", ROOT / "bin" / "mcp", ROOT / "deploy" / "setup.sh", ROOT / "deploy" / "aws.yaml",
+        for path in [*(ROOT / "home" / "skills" / "localhost").glob("*.py"), ROOT / "bin" / "tick", ROOT / "bin" / "front", ROOT / "bin" / "mcp", ROOT / "deploy" / "setup.sh", ROOT / "deploy" / "aws.yaml", ROOT / "deploy" / "model-relay",
                      *(ROOT / "app" / "src").rglob("*.ts*")]:
             text = path.read_text().lower()
             for word in ("hudson", "catskill", *places):

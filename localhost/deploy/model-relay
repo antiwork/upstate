@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""The agents' model as Claude on Amazon Bedrock: an Anthropic Messages endpoint on the host, for the containers, that
+signs each call with the server's AWS role and sends it on to Bedrock.
+
+    ANTHROPIC_API_KEY=<token> ANTHROPIC_BASE_URL=http://172.17.0.1:8790 BEDROCK_REGION=us-east-2 deploy/model-relay
+
+deploy/setup.sh runs it as the service localhost-model when sandbox/.env names a BEDROCK_REGION and has no
+ANTHROPIC_API_KEY, and gives the agents' container the same two values from /etc/localhost/model.env. mote calls the
+relay as it calls the Anthropic API and keeps the token out of its shell commands. The role's credentials stay on the
+host: the instance metadata service answers one hop only, so no container can fetch them, and the token is good for
+Claude on this server alone.
+
+Bedrock takes the body of the Messages API without `model` and `stream`, with `anthropic_version`, at the model in
+the URL: an inference profile such as global.anthropic.claude-opus-5-5. A model name without a dot, as mote's config
+has it, gets the global profile. Bedrock streams an AWS event stream whose chunks carry the events of the Messages
+API, base64-encoded, and the relay writes them out as server-sent events again. An error of Bedrock becomes an error
+of the Messages API with the status that mote retries (429, 5xx) or does not.
+"""
+from __future__ import annotations
+
+import base64
+import hmac
+import json
+import logging
+import os
+import struct
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+LOG = logging.getLogger("model-relay")
+
+VERSION = "bedrock-2023-05-31"
+BASE = "https://bedrock-runtime.{region}.amazonaws.com"
+PROFILE = "global.anthropic."
+TIMEOUT = 600
+MAX_BODY = 64 * 1024 * 1024
+# Bedrock's exceptions as the status and the type of an error of the Messages API.
+ERRORS = {
+    "validationexception": (400, "invalid_request_error"), "accessdeniedexception": (403, "permission_error"),
+    "unrecognizedclientexception": (401, "authentication_error"), "resourcenotfoundexception": (404, "not_found_error"),
+    "throttlingexception": (429, "rate_limit_error"), "servicequotaexceededexception": (429, "rate_limit_error"),
+    "modelnotreadyexception": (529, "overloaded_error"), "serviceunavailableexception": (529, "overloaded_error"),
+    "modeltimeoutexception": (500, "api_error"), "internalserverexception": (500, "api_error"),
+    "modelerrorexception": (500, "api_error"), "modelstreamerrorexception": (500, "api_error"),
+}
+TYPES = {400: "invalid_request_error", 401: "authentication_error", 403: "permission_error", 404: "not_found_error",
+         413: "request_too_large", 429: "rate_limit_error", 529: "overloaded_error"}
+# The sizes of the values of the header types of an event stream, after the type byte. 6 and 7 carry a length.
+SIZES = {0: 0, 1: 0, 2: 1, 3: 2, 4: 4, 5: 8, 8: 8, 9: 16}
+
+
+def model_id(name: str) -> str:
+    """The Bedrock model of a model name: a name with a dot as it is, else the global inference profile."""
+    return name if "." in name else PROFILE + name
+
+
+def error_body(status: int, kind: str | None, message: str) -> dict:
+    return {"type": "error", "error": {"type": kind or TYPES.get(status, "api_error"), "message": message}}
+
+
+def exception(name: str, status: int = 500) -> tuple[int, str]:
+    """The status and the type of a Bedrock exception, by its name (`ValidationException:http://...` too)."""
+    return ERRORS.get(name.split(":")[0].strip().lower(), (status, TYPES.get(status, "api_error")))
+
+
+def _exact(stream, size: int) -> bytes:
+    data = b""
+    while len(data) < size:
+        part = stream.read(size - len(data))
+        if not part:
+            break
+        data += part
+    return data
+
+
+def frames(stream):
+    """The messages of an AWS event stream: (headers, payload). The checksums go unchecked: TLS protects the bytes."""
+    while True:
+        prelude = _exact(stream, 12)
+        if not prelude:
+            return
+        if len(prelude) < 12:
+            raise OSError("The event stream of Bedrock broke off.")
+        total, length, _ = struct.unpack(">III", prelude)
+        rest = _exact(stream, total - 12)
+        if len(rest) < total - 12 or length > total - 16:
+            raise OSError("The event stream of Bedrock broke off.")
+        raw, payload, headers, index = rest[:length], rest[length:total - 16], {}, 0
+        while index < length:
+            size = raw[index]
+            name = raw[index + 1:index + 1 + size].decode()
+            kind = raw[index + 1 + size]
+            index += 2 + size
+            if kind in (6, 7):
+                count = struct.unpack(">H", raw[index:index + 2])[0]
+                value = raw[index + 2:index + 2 + count]
+                headers[name] = value.decode(errors="replace") if kind == 7 else value
+                index += 2 + count
+            elif kind in SIZES:
+                index += SIZES[kind]
+            else:
+                raise OSError(f"The event stream of Bedrock has a header of the unknown type {kind}.")
+        yield headers, payload
+
+
+def role(region: str):
+    """The signer of calls to Bedrock with this server's AWS credentials: its role, which botocore fetches and renews."""
+    from botocore.auth import SigV4Auth
+    from botocore.awsrequest import AWSRequest
+    from botocore.session import Session
+
+    session = Session()
+
+    def sign(url: str, data: bytes, headers: dict) -> dict:
+        credentials = session.get_credentials()
+        if credentials is None:
+            raise PermissionError("this server has no AWS credentials: give it the role of deploy/aws.yaml")
+        request = AWSRequest(method="POST", url=url, data=data, headers=headers)
+        SigV4Auth(credentials.get_frozen_credentials(), "bedrock", region).add_auth(request)
+        return dict(request.headers.items())
+
+    return sign
+
+
+def reply(request, status: int, value: dict) -> None:
+    data = json.dumps(value).encode()
+    request.send_response(status)
+    request.send_header("Content-Type", "application/json")
+    request.send_header("Content-Length", str(len(data)))
+    request.end_headers()
+    request.wfile.write(data)
+
+
+def handle(request, token: str, base: str, sign) -> None:
+    """One call of mote: checked against the token, signed, sent to Bedrock, and answered as the Messages API."""
+    given = request.headers.get("x-api-key") or (request.headers.get("authorization") or "").removeprefix("Bearer ")
+    if not hmac.compare_digest(given.strip().encode(), token.encode()):
+        return reply(request, 401, error_body(401, None, "This relay takes only the token in /etc/localhost/model.env."))
+    path = urllib.parse.urlsplit(request.path).path
+    if path.rstrip("/") != "/v1/messages":
+        return reply(request, 404, error_body(404, None, f"The relay to Bedrock has no route {path}."))
+    size = request.headers.get("content-length") or "0"
+    size = int(size) if size.isdigit() else 0
+    if size <= 0 or size > MAX_BODY:
+        return reply(request, 413, error_body(413, None, "Send one Messages request of at most 64 MB."))
+    try:
+        body = json.loads(request.rfile.read(size))
+        name = body.pop("model")
+        stream = bool(body.pop("stream", False))
+    except (ValueError, KeyError, AttributeError, TypeError):
+        return reply(request, 400, error_body(400, None, "Send a Messages request with its model."))
+    body["anthropic_version"] = VERSION
+    betas = [beta.strip() for beta in (request.headers.get("anthropic-beta") or "").split(",") if beta.strip()]
+    if betas:
+        body["anthropic_beta"] = betas
+    action = "invoke-with-response-stream" if stream else "invoke"
+    url = f"{base}/model/{urllib.parse.quote(model_id(str(name)), safe='')}/{action}"
+    data = json.dumps(body).encode()
+    headers = {"Content-Type": "application/json", "User-Agent": "localhost-model-relay",
+               "Accept": "application/vnd.amazon.eventstream" if stream else "application/json"}
+    try:
+        headers = sign(url, data, headers)
+    except PermissionError as error:
+        return reply(request, 403, error_body(403, None, str(error)))
+    except Exception as error:  # botocore's errors when the role cannot be read: mote gets an answer, not a dropped call
+        LOG.warning("A call of mote could not be signed (%s): %s", type(error).__name__, error)
+        return reply(request, 500, error_body(500, None, f"The relay could not sign the call ({type(error).__name__})."))
+    try:
+        response = urllib.request.urlopen(urllib.request.Request(url, data, headers, method="POST"), timeout=TIMEOUT)
+    except urllib.error.HTTPError as error:
+        with error:
+            raw = error.read()
+        try:
+            found = json.loads(raw or b"{}")
+            message = found.get("message") or found.get("Message") or raw.decode(errors="replace")
+        except ValueError:
+            message = raw.decode(errors="replace").strip() or f"HTTP {error.code}"
+        status, kind = exception(error.headers.get("x-amzn-ErrorType") or "", error.code)
+        LOG.warning("Bedrock refused a call of mote (%s %s): %s", status, kind, message[:300])
+        return reply(request, status, error_body(status, kind, f"Bedrock: {message}"))
+    except (OSError, ValueError) as error:
+        LOG.warning("Bedrock did not answer a call of mote (%s).", type(error).__name__)
+        return reply(request, 502, error_body(500, "api_error", f"Bedrock did not answer ({error})."))
+    with response:
+        if not stream:
+            return reply(request, 200, json.loads(response.read() or b"{}"))
+        request.send_response(200)
+        request.send_header("Content-Type", "text/event-stream")
+        request.send_header("Cache-Control", "no-cache")
+        request.end_headers()
+        try:
+            for meta, payload in frames(response):
+                if meta.get(":message-type") == "event":
+                    event = json.loads(base64.b64decode(json.loads(payload)["bytes"]))
+                    request.wfile.write(f"event: {event.get('type', 'message')}\ndata: {json.dumps(event)}\n\n".encode())
+                else:
+                    try:
+                        message = json.loads(payload).get("message") or payload.decode(errors="replace")
+                    except ValueError:
+                        message = payload.decode(errors="replace")
+                    status, kind = exception(str(meta.get(":exception-type") or meta.get(":error-code") or ""))
+                    LOG.warning("Bedrock ended a stream of mote (%s): %s", kind, str(message)[:300])
+                    data = json.dumps(error_body(status, kind, f"Bedrock: {message}"))
+                    request.wfile.write(f"event: error\ndata: {data}\n\n".encode())
+                    break
+                request.wfile.flush()
+        except (OSError, ValueError, KeyError) as error:
+            # The stream breaks off here, and mote reports the cut-off reply.
+            LOG.warning("A stream of Bedrock to mote broke off (%s).", type(error).__name__)
+
+
+def server(address: tuple[str, int], token: str, region: str, base: str | None = None, sign=None) -> ThreadingHTTPServer:
+    """The relay at an address, for one token. The tests give `base` and `sign` in place of Bedrock and the role."""
+    base = (base or BASE.format(region=region)).rstrip("/")
+    sign = sign or role(region)
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "localhost-model-relay"
+
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            handle(self, token, base, sign)
+
+    httpd = ThreadingHTTPServer(address, Handler)
+    httpd.daemon_threads = True
+    return httpd
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    token, region = os.environ.get("ANTHROPIC_API_KEY", ""), os.environ.get("BEDROCK_REGION", "")
+    where = urllib.parse.urlsplit(os.environ.get("ANTHROPIC_BASE_URL", ""))
+    if len(token) < 16 or not region or not where.hostname or not where.port:
+        sys.exit("model-relay needs ANTHROPIC_API_KEY (16 characters or more), ANTHROPIC_BASE_URL with a port, and BEDROCK_REGION")
+    httpd = server((where.hostname, where.port), token, region)
+    print(f"model-relay: Claude on Amazon Bedrock in {region}, on {where.hostname}:{where.port}", flush=True)
+    httpd.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

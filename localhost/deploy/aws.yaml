@@ -43,6 +43,23 @@ Resources:
             Action: sts:AssumeRole
       ManagedPolicyArns:
         - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+      # Claude on Amazon Bedrock, for the agents' model when sandbox/.env names a BEDROCK_REGION. Only
+      # localhost-model on the host uses it: the containers cannot reach the role. A call to a global inference
+      # profile may run in any region, and IAM checks the profile, the model in that region, and the model's ARN
+      # with no region.
+      Policies:
+        - PolicyName: claude-on-bedrock
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                  - bedrock:InvokeModelWithResponseStream
+                Resource:
+                  - !Sub arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/*anthropic.*
+                  - !Sub arn:${AWS::Partition}:bedrock:*::foundation-model/anthropic.*
+                  - !Sub arn:${AWS::Partition}:bedrock:::foundation-model/anthropic.*
 
   Profile:
     Type: AWS::IAM::InstanceProfile
@@ -95,7 +112,7 @@ Resources:
       UserData:
         Fn::Base64: |
           #!/bin/sh
-          # Only what deploy/setup.sh needs. The repository is private, so a person clones it and runs the setup.
+          # Only what deploy/setup.sh needs. A person clones the repository and runs the setup, which asks for the domain.
           export DEBIAN_FRONTEND=noninteractive
           apt-get update -qq
           apt-get install -y -qq docker.io caddy openssl git

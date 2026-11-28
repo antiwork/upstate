@@ -71,7 +71,7 @@ jobs:
       - name: First run of the setup, with no keys yet
         run: |
           sudo deploy/setup.sh localhost America/New_York | tee /tmp/first.txt
-          grep -q "not started: put the three keys" /tmp/first.txt
+          grep -q "not started: put ANTHROPIC_API_KEY, SEARCH_API_KEY, GOOGLE_PLACES_KEY in" /tmp/first.txt
           sudo sha256sum /etc/localhost/serve.env /etc/localhost/site-password > /tmp/keys.before
 
       - name: The site asks for its password, and the app's server answers only for the state
@@ -128,10 +128,40 @@ jobs:
           printf '%s\n' '{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}' | sudo docker exec -i localhost-agents bin/mcp | grep -q request_booking
           sudo docker exec -e LOCALHOST_COST_CAP= localhost-agents bin/tick && exit 1 || true
 
+      - name: Third run with Claude on Amazon Bedrock, through the relay on the host
+        run: |
+          set -x
+          sudo sed -i 's/^ANTHROPIC_API_KEY=.*/ANTHROPIC_API_KEY=/' sandbox/.env
+          echo BEDROCK_REGION=us-east-2 | sudo tee -a sandbox/.env >/dev/null
+          sudo deploy/setup.sh localhost America/New_York | tee /tmp/third.txt
+          grep -q "running: one tick a minute" /tmp/third.txt
+          grep -q "Claude on Amazon Bedrock in us-east-2" /tmp/third.txt
+          sudo sha256sum /etc/localhost/serve.env /etc/localhost/site-password | diff - /tmp/keys.before
+          systemctl is-active localhost-model
+          for try in $(seq 1 30); do sudo docker exec localhost-agents true 2>/dev/null && break; sleep 2; done
+          # The agents get the relay's token and address, after the empty key of sandbox/.env, and no AWS credentials.
+          test "$(sudo docker exec localhost-agents printenv ANTHROPIC_API_KEY)" = "$(sudo sed -n 's/^ANTHROPIC_API_KEY=//p' /etc/localhost/model.env)"
+          test "$(sudo docker exec localhost-agents printenv ANTHROPIC_BASE_URL)" = "$(sudo sed -n 's/^ANTHROPIC_BASE_URL=//p' /etc/localhost/model.env)"
+          test "$(sudo docker exec localhost-agents env | grep -c '^AWS_')" = 0
+          # The relay is on Docker's bridge only, and takes only its token. This runner has no AWS role, so a call with
+          # the token is refused before anything is sent to Bedrock.
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8790/v1/messages || true)" = 000
+          probe='import json, os, sys, urllib.error, urllib.request
+          body = {"model": "claude-haiku-5-5", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]}
+          token = sys.argv[1] if len(sys.argv) > 1 else os.environ["ANTHROPIC_API_KEY"]
+          call = urllib.request.Request(os.environ["ANTHROPIC_BASE_URL"] + "/v1/messages", json.dumps(body).encode(), {"x-api-key": token})
+          try:
+              urllib.request.urlopen(call, timeout=60)
+          except urllib.error.HTTPError as error:
+              print(error.code, json.load(error)["error"]["type"])'
+          for try in $(seq 1 30); do [ "$(sudo docker exec localhost-agents python3 -c "$probe" not-the-token-of-the-relay)" = "401 authentication_error" ] && break; sleep 2; done
+          test "$(sudo docker exec localhost-agents python3 -c "$probe" not-the-token-of-the-relay)" = "401 authentication_error"
+          test "$(sudo docker exec localhost-agents python3 -c "$probe")" = "403 permission_error"
+
       - name: What the services said, when something failed
         if: failure()
         run: |
-          sudo systemctl status localhost-agents localhost-serve caddy --no-pager || true
-          sudo journalctl -u localhost-agents -u localhost-serve -u caddy --no-pager -n 120 || true
+          sudo systemctl status localhost-agents localhost-serve localhost-model caddy --no-pager || true
+          sudo journalctl -u localhost-agents -u localhost-serve -u localhost-model -u caddy --no-pager -n 120 || true
           sudo docker ps -a || true
           sudo cat /etc/caddy/Caddyfile | sed 's/\$2[aby]\$.*/<hash>/' || true

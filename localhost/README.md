@@ -34,9 +34,9 @@ The houses and the pictures of them are made up: drawings stand in for photograp
 | `bin/front` | Serves the web build and passes the app's reads and writes of the state to `mote serve` |
 | `bin/mcp` | An MCP server for other agents: read the picks, search the houses, file a booking request |
 | `sandbox/` | The container the agents run in, and how to start it |
-| `deploy/` | One AWS server for all of it: a CloudFormation template and a setup script |
+| `deploy/` | One AWS server for all of it: a CloudFormation template, a setup script, and the relay to Claude on Amazon Bedrock |
 | `app/` | The Expo app: Picks, Property, Saved |
-| `tests/` | 50 tests, with no network and no model |
+| `tests/` | 57 tests, with no network and no model |
 
 ## How a month runs
 
@@ -52,7 +52,7 @@ The houses and the pictures of them are made up: drawings stand in for photograp
 
 Everything runs on one EC2 instance: the agents in their sandbox container, `mote serve` and the front in a second container, and Caddy for HTTPS. There is no load balancer and no database. The data is the `home/` folder of the clone on that server.
 
-You need an AWS account, the domain, and three keys: an Anthropic API key, a [Brave Search](https://brave.com/search/api/) key and a Google Places (New) key.
+You need an AWS account, the domain, and three keys: an Anthropic API key, a [Brave Search](https://brave.com/search/api/) key and a Google Places (New) key. If the account has Claude on Amazon Bedrock, the server's role can take the place of the Anthropic key (step 2).
 
 **1. Make the server.** Create a CloudFormation stack from [`deploy/aws.yaml`](deploy/aws.yaml), in the console or with the CLI:
 
@@ -71,7 +71,9 @@ git clone https://github.com/antiwork/upstate && cd upstate/localhost
 sudo deploy/setup.sh <domain> America/New_York
 ```
 
-The time zone is the one of the calendar: the picks are made on the 1st at 09:00 in it. The first run stops before starting the agents and tells you to put the three keys in `sandbox/.env`. Fill them in and run the same command again. It ends by printing the address, the password of the site and what the phone app needs.
+The time zone is the one of the calendar: the picks are made on the 1st at 09:00 in it. The first run stops before starting the agents and tells you which keys to put in `sandbox/.env`. Fill them in and run the same command again. It ends by printing the address, the password of the site and what the phone app needs.
+
+**Claude on Amazon Bedrock.** To use the server's role in place of an Anthropic key, leave `ANTHROPIC_API_KEY` empty and add `BEDROCK_REGION=us-east-2` to `sandbox/.env`, or another region where the account has Claude. The setup then runs [`deploy/model-relay`](deploy/model-relay) on the host as `localhost-model`. It takes mote's calls on Docker's bridge, with a token of its own, and signs them with the role, which the stack allows to call Claude and nothing else on Bedrock. The agents hold that token, never an AWS key.
 
 **3. Later.** To update, `git pull` and run the setup again; it keeps every key. `/etc/localhost/agents.env` has `LOCALHOST_COST_CAP`, the most one tick may spend in dollars (2.00 to start). `bin/tick` refuses to run without it and stops the run when it is passed; the prices it counts with are in `bin/prices.json`.
 
@@ -79,7 +81,7 @@ What the setup does about access:
 
 - **The site asks for a password.** The web build holds the app key, and the picks say where a person will be on which weekend, so Caddy asks for a user and password before it gives the build to a browser. The phone app is not asked: it talks to `/v1/state` only, with the app key.
 - **The app's server cannot change the product.** Its container gets the repository read-only and can write only `home/sessions`, where the state is. It holds no key of the crawl.
-- **The agents cannot reach the server's AWS role.** The instance metadata service answers one hop only, which a container is not.
+- **The agents cannot reach the server's AWS role.** The instance metadata service answers one hop only, which a container is not. With Bedrock, the relay on the host uses the role for them, for Claude only.
 
 Backups: the houses, the picks and the taste are on that one disk, committed to the clone's git after each run. The stack takes a snapshot of the disk each day and keeps seven. To go back, make a volume from a snapshot in the EC2 console and attach it in place of the server's disk.
 

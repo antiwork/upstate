@@ -9,12 +9,16 @@
 # What runs afterwards, each restarted by systemd when it stops:
 #   localhost-agents   the sandbox container: one tick a minute, under the cost cap
 #   localhost-serve    a second container: `mote serve` and the front, on 127.0.0.1:8080, with no key of the crawl
+#   localhost-model    only for Claude on Amazon Bedrock: deploy/model-relay, which signs the agents' calls with
+#                      the server's role, on the address of the host that the containers reach
 #   caddy              HTTPS for the domain, with a certificate it gets itself, in front of the front
 #
 # The keys stay on this server, in files that only root reads:
-#   sandbox/.env                 ANTHROPIC_API_KEY, SEARCH_API_KEY, GOOGLE_PLACES_KEY: you fill these in
+#   sandbox/.env                 ANTHROPIC_API_KEY, SEARCH_API_KEY, GOOGLE_PLACES_KEY: you fill these in. For Claude
+#                                on Amazon Bedrock, leave ANTHROPIC_API_KEY empty and set BEDROCK_REGION=us-east-2
 #   /etc/localhost/serve.env     APP_KEY and MOTE_KEY, made here
 #   /etc/localhost/agents.env    the cost cap of one tick, and the time zone of the calendar
+#   /etc/localhost/model.env     with Bedrock, the token and the address of localhost-model for the agents, made here
 set -eu
 
 [ "$(id -u)" = 0 ] || { echo "run it with sudo" >&2; exit 1; }
@@ -25,6 +29,12 @@ OWNER="$(stat -c '%u:%g' "$REPO")"
 [ "${OWNER%%:*}" != 0 ] || { echo "the repository belongs to root: clone it as an ordinary user, so the agents do not run as root" >&2; exit 1; }
 [ -e "/usr/share/zoneinfo/$ZONE" ] || { echo "no such time zone: $ZONE" >&2; exit 1; }
 cd "$REPO"
+# Claude on Amazon Bedrock, with the server's role, when sandbox/.env names a region and holds no Anthropic key.
+BEDROCK=""
+if [ -e sandbox/.env ] && ! grep -Eq '^ANTHROPIC_API_KEY=.' sandbox/.env; then
+  BEDROCK="$(sed -n 's/^BEDROCK_REGION=//p' sandbox/.env | tail -1)"
+fi
+case "$BEDROCK" in *[!a-z0-9-]*) echo "BEDROCK_REGION in sandbox/.env is not the name of a region: $BEDROCK" >&2; exit 1 ;; esac
 
 echo "1/6 packages"
 # Only what is missing: a machine that has Docker from another source keeps the one it has.
@@ -32,6 +42,7 @@ PACKAGES=""
 command -v docker >/dev/null || PACKAGES="$PACKAGES docker.io"
 command -v caddy >/dev/null || PACKAGES="$PACKAGES caddy"
 command -v openssl >/dev/null || PACKAGES="$PACKAGES openssl"
+[ -z "$BEDROCK" ] || python3 -c 'import botocore' 2>/dev/null || PACKAGES="$PACKAGES python3-botocore"
 if [ -n "$PACKAGES" ]; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
@@ -47,7 +58,7 @@ install -d -m 700 /etc/localhost
 [ -s /etc/localhost/agents.env ] || printf 'LOCALHOST_COST_CAP=2.00\n' > /etc/localhost/agents.env
 sed -i '/^TZ=/d' /etc/localhost/agents.env
 printf 'TZ=%s\n' "$ZONE" >> /etc/localhost/agents.env
-[ -e sandbox/.env ] || printf 'ANTHROPIC_API_KEY=\nSEARCH_API_KEY=\nGOOGLE_PLACES_KEY=\n' > sandbox/.env
+[ -e sandbox/.env ] || printf 'ANTHROPIC_API_KEY=\nSEARCH_API_KEY=\nGOOGLE_PLACES_KEY=\nBEDROCK_REGION=\n' > sandbox/.env
 chown root:root sandbox/.env
 chmod 600 sandbox/.env /etc/localhost/serve.env /etc/localhost/site-password /etc/localhost/agents.env
 APP_KEY="$(sed -n 's/^APP_KEY=//p' /etc/localhost/serve.env)"
@@ -69,7 +80,7 @@ echo "5/6 services"
 cat > /etc/systemd/system/localhost-agents.service <<UNIT
 [Unit]
 Description=Localhost agents, in their sandbox
-After=docker.service network-online.target
+After=docker.service network-online.target localhost-model.service
 Wants=network-online.target
 Requires=docker.service
 
@@ -105,6 +116,38 @@ RestartSec=5
 [Install]
 WantedBy=multi-user.target
 UNIT
+if [ -n "$BEDROCK" ]; then
+  # The relay runs on the host, where the role is, and listens on Docker's bridge, which only the containers reach.
+  # The agents get its token and address from model.env: sandbox/run passes it to their container after sandbox/.env.
+  GATEWAY="$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}')"
+  [ -n "$GATEWAY" ] || { echo "Docker's bridge network has no gateway address" >&2; exit 1; }
+  install -m 755 deploy/model-relay /usr/local/bin/localhost-model-relay
+  TOKEN=""
+  [ ! -s /etc/localhost/model.env ] || TOKEN="$(sed -n 's/^ANTHROPIC_API_KEY=//p' /etc/localhost/model.env)"
+  printf 'ANTHROPIC_API_KEY=%s\nANTHROPIC_BASE_URL=http://%s:8790\n' "${TOKEN:-$(openssl rand -hex 24)}" "$GATEWAY" > /etc/localhost/model.env
+  chmod 600 /etc/localhost/model.env
+  cat > /etc/systemd/system/localhost-model.service <<UNIT
+[Unit]
+Description=Localhost: the agents' model, Claude on Amazon Bedrock with the server's role
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+EnvironmentFile=/etc/localhost/model.env
+Environment=BEDROCK_REGION=$BEDROCK
+ExecStart=/usr/local/bin/localhost-model-relay
+DynamicUser=yes
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+else
+  systemctl disable -q --now localhost-model 2>/dev/null || true
+  rm -f /etc/systemd/system/localhost-model.service /etc/localhost/model.env /usr/local/bin/localhost-model-relay
+fi
 
 echo "6/6 HTTPS"
 # The web build holds the app key, and the picks say where a person will be on which weekend. So the site asks for
@@ -129,10 +172,20 @@ caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1
 systemctl daemon-reload
 systemctl enable -q localhost-serve localhost-agents caddy
 systemctl restart localhost-serve caddy
+MODEL="Claude, with ANTHROPIC_API_KEY in sandbox/.env"
+if [ -n "$BEDROCK" ]; then
+  systemctl enable -q localhost-model
+  systemctl restart localhost-model
+  MODEL="Claude on Amazon Bedrock in $BEDROCK, through localhost-model with the server's role"
+fi
 
-if grep -Eq '^(ANTHROPIC_API_KEY|SEARCH_API_KEY|GOOGLE_PLACES_KEY)=$' sandbox/.env; then
+# The agents start once each key they need is there. With Bedrock, the Anthropic key is not one of them.
+NEEDED="SEARCH_API_KEY|GOOGLE_PLACES_KEY"
+[ -n "$BEDROCK" ] || NEEDED="ANTHROPIC_API_KEY|$NEEDED"
+MISSING="$(grep -Eo "^($NEEDED)=\$" sandbox/.env | tr -d = | paste -sd, - | sed 's/,/, /g')"
+if [ -n "$MISSING" ]; then
   systemctl stop localhost-agents 2>/dev/null || true
-  AGENTS="not started: put the three keys in $REPO/sandbox/.env (sudo nano), then run this again"
+  AGENTS="not started: put $MISSING in $REPO/sandbox/.env (sudo nano), then run this again"
 else
   systemctl restart localhost-agents
   AGENTS="running: one tick a minute, at most \$$(sed -n 's/^LOCALHOST_COST_CAP=//p' /etc/localhost/agents.env) a tick, calendar in $ZONE"
@@ -143,6 +196,7 @@ cat <<DONE
 Localhost is on https://$DOMAIN
   the site asks for    user $USER_NAME, password $(cat /etc/localhost/site-password)
   the agents           $AGENTS
+  the model            $MODEL
   the phone app        EXPO_PUBLIC_API_URL=https://$DOMAIN  EXPO_PUBLIC_USER=$USER_NAME
                        EXPO_PUBLIC_APP_KEY is APP_KEY in /etc/localhost/serve.env
   what happened        journalctl -u localhost-agents -f, and $REPO/home/logs/runs.jsonl

@@ -79,7 +79,7 @@ def main(argv):
             print(f"{name} is not set to 16 characters or more", file=sys.stderr)
             return 2
     port = int(argv[0]) if argv else 8080
-    print(f"http://127.0.0.1:{port}  (web build: {DIST}, agent: {MOTE})")
+    print(f"http://127.0.0.1:{port}  (web build: {DIST}, agent: {MOTE})", flush=True)  # a pipe holds it until exit
     ThreadingHTTPServer((os.environ.get("FRONT_HOST", "127.0.0.1"), port), Front).serve_forever()
 
 

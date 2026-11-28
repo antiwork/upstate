@@ -24,6 +24,7 @@ jobs:
   scripts:
     name: Scripts and template
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -41,6 +42,7 @@ jobs:
   app:
     name: App
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: localhost/app
@@ -62,6 +64,7 @@ jobs:
   server:
     name: The whole server, set up for real
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
 

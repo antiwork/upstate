@@ -3,6 +3,8 @@
 Monthly picks of places you can book **direct** within a few hours of a home base. A mote agent keeps
 the index and makes the picks; the rest is a small Python service with Postgres in front of it.
 
+![What Sam gets in December](docs/picks.png)
+
 Built on [mote](https://github.com/slavingia/mote) (the harness) with Claude: the cheap model
 (`claude-haiku-5-5`) reads pages into JSON, the strong one (`claude-opus-5-5`) chooses and explains.
 
@@ -19,7 +21,7 @@ OSM + curated list ──▶ properties (new) ──▶ crawl turn (mote + haiku
 
 | Need | How it works here | File |
 |---|---|---|
-| **Scheduled runs** | `home/calendar/*.md` are cron files; `mote calendar run` runs what is due and exits, so cron/EventBridge calls it every minute. Nothing is always up. | `home/calendar/`, `infra/` |
+| **Scheduled runs** | `home/calendar/*.md` are cron files; `mote calendar run` runs what is due and exits, so cron/EventBridge calls it every minute. Nothing is always up. The scripts they call (`home/bin/`) live inside the home because a calendar `run:` starts there. | `home/calendar/`, `home/bin/`, `infra/` |
 | **Long crawls, resumable, capped** | The queue is a Postgres table. A turn claims at most `--batch` rows, and anything it did not store goes back to `new`. A claim older than 25 min is taken back, so a killed container loses one batch. `--max-usd` and `--max-tokens` are checked before every turn. | `upstate/crawl.py`, `upstate/db.py` |
 | **Structured output into Postgres** | The model never writes prose into the database: it calls `python -m upstate.store <id> --json '…'`, which validates the object, checks every evidence quote exists in the page it read, and refuses amenities the page does not say. A `FAIL` line tells it what to fix; it retries. | `upstate/schema.py`, `upstate/store.py` |
 | **Per-user state** | `users` holds home base, drive hours, budget, party, likes, dislikes, past stays. The picks prompt is built from that row plus a deterministic shelf, so the model sees the same person every month. | `upstate/picks.py`, `upstate/db.py` |
@@ -96,11 +98,19 @@ cd infra
 terraform init
 terraform apply -var 'image=<acct>.dkr.ecr.us-east-1.amazonaws.com/upstate:latest' \
                 -var 'anthropic_api_key=sk-…' -var 'db_password=…'
+# an account already at its VPC quota: point it at a VPC you have, two public subnets in different AZs
+terraform apply -var 'vpc_id=vpc-…' -var 'subnet_ids=["subnet-…","subnet-…"]' …
 ```
 
 RDS Postgres (db.t4g.micro, private), ECR, an ECS Fargate service for the web app, and two EventBridge
 Scheduler rules that run the same image as one-off tasks: the crawl weekly, the picks on the 1st. The
-image carries mote, the home (`calendar/`, `skills/`) and the Python service.
+image carries mote, the home (`calendar/`, `skills/`) and the Python service. Secrets (the model key
+and the connection string) go to Secrets Manager, not into the task definition.
+
+`terraform validate` and `terraform plan` pass. Nothing was applied: the account this was built in is
+Gumroad's, at its VPC quota, and a travel product does not belong in production infrastructure. The
+plan above was run against that account read-only to prove the graph; `terraform apply` on a fresh
+account creates everything, ~$25/month at these sizes.
 
 ```sh
 # image, from the parent folder that holds both repos

@@ -13,10 +13,9 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY upstate ./upstate
 COPY home ./home
-COPY bin ./bin
 COPY eval ./eval
 COPY prices.json* ./
-RUN pip install . && chmod +x bin/*.sh
+RUN pip install . && chmod +x home/bin/*.sh
 
 EXPOSE 8080
 CMD ["python", "-m", "upstate.web", "8080"]

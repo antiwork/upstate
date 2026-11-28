@@ -1,0 +1,60 @@
+{
+  "expo": {
+    "name": "Localhost",
+    "slug": "localhost",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.iocaihost.localhost"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#C04D0D",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "package": "com.iocaihost.localhost"
+    },
+    "web": {
+      "favicon": "./assets/favicon.png",
+      "bundler": "metro",
+      "output": "single",
+      "name": "Localhost",
+      "shortName": "Localhost",
+      "lang": "en",
+      "themeColor": "#FEF1D8",
+      "backgroundColor": "#FEF1D8",
+      "description": "Up to three well-run houses a month that are not on Airbnb, for a weekend within driving distance of home."
+    },
+    "scheme": "localhost",
+    "plugins": [
+      "expo-router",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/notification-icon.png",
+          "color": "#C04D0D",
+          "defaultChannel": "picks"
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 220,
+          "resizeMode": "contain",
+          "backgroundColor": "#FEF1D8",
+          "dark": {
+            "backgroundColor": "#12100D"
+          }
+        }
+      ]
+    ],
+    "description": "Up to three well-run houses a month that are not on Airbnb, for a weekend within driving distance of home."
+  }
+}

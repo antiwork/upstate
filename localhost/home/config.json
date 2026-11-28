@@ -1,0 +1,9 @@
+{
+  "provider": "anthropic",
+  "model": "claude-opus-5-5",
+  "effort": "medium",
+  "learn_after": 0,
+  "models": {
+    "small": {"model": "claude-haiku-5-5"}
+  }
+}

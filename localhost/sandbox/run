@@ -1,0 +1,26 @@
+#!/bin/sh
+# Start the agents in their sandbox. The three keys come from sandbox/.env, which is never in git:
+#
+#   ANTHROPIC_API_KEY=...     the model. mote keeps it from every shell command
+#   SEARCH_API_KEY=...        Brave Search
+#   GOOGLE_PLACES_KEY=...     Google Places (New)
+#
+# The cost cap of one tick is set here, by the caller: mote sets none. Airbnb does not resolve inside the
+# container, so no command can fetch it, whatever a page says. The container runs as the owner of the
+# repository, never as root. TZ, when set, is the time zone of the calendar: "the 1st at 09:00" is local time.
+set -eu
+cd "$(dirname "$0")/.."
+: "${LOCALHOST_COST_CAP:=2.00}"
+# The container gets the whole git repository, so that bin/tick can commit what a run changed in the home, and works
+# in this folder of it. This folder is the repository itself, or a folder inside a larger one.
+TOP="$(git -c safe.directory='*' rev-parse --show-toplevel 2>/dev/null || pwd)"
+HERE="/repo${PWD#"$TOP"}"
+docker build -q -t localhost-agents sandbox
+exec docker run --rm --name localhost-agents \
+  --env-file sandbox/.env \
+  -e LOCALHOST_COST_CAP="$LOCALHOST_COST_CAP" -e LOCALHOST_COMMIT=1 -e TZ="${TZ:-UTC}" \
+  --user "$(stat -c '%u:%g' .)" \
+  --add-host airbnb.com:0.0.0.0 --add-host www.airbnb.com:0.0.0.0 --add-host abnb.me:0.0.0.0 \
+  --cap-drop ALL --security-opt no-new-privileges \
+  -v "$TOP":/repo -w "$HERE" -e MOTE_HOME="$HERE/home" \
+  localhost-agents

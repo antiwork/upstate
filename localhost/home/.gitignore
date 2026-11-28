@@ -1,0 +1,8 @@
+sessions/
+spill/
+logs/
+*.env
+.env
+__pycache__/
+*.new
+*.lock

@@ -1,0 +1,150 @@
+#!/bin/sh
+# Put all of Localhost on this one server: the agents, `mote serve`, the front and the web build, behind HTTPS.
+#
+#   sudo deploy/setup.sh <domain> [time zone]        sudo deploy/setup.sh iocaihost.com America/New_York
+#
+# Run it on Ubuntu 24.04, from a clone of this repository, after the domain points at the server. It is safe to
+# run again: after a `git pull` it builds again and restarts, and it never replaces a key that is already there.
+#
+# What runs afterwards, each restarted by systemd when it stops:
+#   localhost-agents   the sandbox container: one tick a minute, under the cost cap
+#   localhost-serve    a second container: `mote serve` and the front, on 127.0.0.1:8080, with no key of the crawl
+#   caddy              HTTPS for the domain, with a certificate it gets itself, in front of the front
+#
+# The keys stay on this server, in files that only root reads:
+#   sandbox/.env                 ANTHROPIC_API_KEY, SEARCH_API_KEY, GOOGLE_PLACES_KEY: you fill these in
+#   /etc/localhost/serve.env     APP_KEY and MOTE_KEY, made here
+#   /etc/localhost/agents.env    the cost cap of one tick, and the time zone of the calendar
+set -eu
+
+[ "$(id -u)" = 0 ] || { echo "run it with sudo" >&2; exit 1; }
+DOMAIN="${1:?usage: sudo deploy/setup.sh <domain> [time zone]}"
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+ZONE="${2:-$(cat /etc/timezone 2>/dev/null || echo UTC)}"
+OWNER="$(stat -c '%u:%g' "$REPO")"
+[ "${OWNER%%:*}" != 0 ] || { echo "the repository belongs to root: clone it as an ordinary user, so the agents do not run as root" >&2; exit 1; }
+[ -e "/usr/share/zoneinfo/$ZONE" ] || { echo "no such time zone: $ZONE" >&2; exit 1; }
+cd "$REPO"
+
+echo "1/6 packages"
+# Only what is missing: a machine that has Docker from another source keeps the one it has.
+PACKAGES=""
+command -v docker >/dev/null || PACKAGES="$PACKAGES docker.io"
+command -v caddy >/dev/null || PACKAGES="$PACKAGES caddy"
+command -v openssl >/dev/null || PACKAGES="$PACKAGES openssl"
+if [ -n "$PACKAGES" ]; then
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  # shellcheck disable=SC2086  # a list of package names, meant to be split
+  apt-get install -y -qq $PACKAGES >/dev/null
+fi
+systemctl enable --now docker >/dev/null 2>&1 || true
+
+echo "2/6 keys"
+install -d -m 700 /etc/localhost
+[ -s /etc/localhost/serve.env ] || printf 'APP_KEY=%s\nMOTE_KEY=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" > /etc/localhost/serve.env
+[ -s /etc/localhost/site-password ] || openssl rand -hex 8 > /etc/localhost/site-password
+[ -s /etc/localhost/agents.env ] || printf 'LOCALHOST_COST_CAP=2.00\n' > /etc/localhost/agents.env
+sed -i '/^TZ=/d' /etc/localhost/agents.env
+printf 'TZ=%s\n' "$ZONE" >> /etc/localhost/agents.env
+[ -e sandbox/.env ] || printf 'ANTHROPIC_API_KEY=\nSEARCH_API_KEY=\nGOOGLE_PLACES_KEY=\n' > sandbox/.env
+chown root:root sandbox/.env
+chmod 600 sandbox/.env /etc/localhost/serve.env /etc/localhost/site-password /etc/localhost/agents.env
+APP_KEY="$(sed -n 's/^APP_KEY=//p' /etc/localhost/serve.env)"
+# The user whose picks the app shows is the one the region file names. Nothing here names a person.
+USER_NAME="$(sed -n 's/^user:[[:space:]]*//p' home/regions/*/region.md | head -1)"
+[ -n "$USER_NAME" ] || { echo "no region file names a user" >&2; exit 1; }
+
+echo "3/6 the image of the agents"
+docker build -q -t localhost-agents sandbox >/dev/null
+
+echo "4/6 the web build"
+docker run --rm --user "$OWNER" -e HOME=/tmp -e CI=1 -e EXPO_NO_TELEMETRY=1 \
+  -e EXPO_PUBLIC_API_URL= -e EXPO_PUBLIC_APP_KEY="$APP_KEY" -e EXPO_PUBLIC_USER="$USER_NAME" \
+  -v "$REPO/app":/app -w /app node:22-slim \
+  sh -c 'npm ci --silent --no-audit --no-fund && npx expo export --platform web >/dev/null'
+install -d -o "${OWNER%%:*}" -g "${OWNER##*:}" home/sessions home/logs
+
+echo "5/6 services"
+cat > /etc/systemd/system/localhost-agents.service <<UNIT
+[Unit]
+Description=Localhost agents, in their sandbox
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+EnvironmentFile=/etc/localhost/agents.env
+ExecStartPre=-/usr/bin/docker stop localhost-agents
+ExecStart=$REPO/sandbox/run
+ExecStop=/usr/bin/docker stop localhost-agents
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+# The server of the app can read the repository and write only the sessions, where the state is.
+cat > /etc/systemd/system/localhost-serve.service <<UNIT
+[Unit]
+Description=Localhost: mote serve and the front of the app
+After=docker.service
+Requires=docker.service
+
+[Service]
+ExecStartPre=-/usr/bin/docker stop localhost-serve
+ExecStart=/usr/bin/docker run --rm --name localhost-serve --env-file /etc/localhost/serve.env \\
+  -e FRONT_HOST=0.0.0.0 --user $OWNER -p 127.0.0.1:8080:8080 \\
+  --cap-drop ALL --security-opt no-new-privileges \\
+  -v $REPO:/repo:ro -v $REPO/home/sessions:/repo/home/sessions \\
+  localhost-agents sandbox/serve 8080
+ExecStop=/usr/bin/docker stop localhost-serve
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+echo "6/6 HTTPS"
+# The web build holds the app key, and the picks say where a person will be on which weekend. So the site asks for
+# a password before it gives the build to a browser. The phone app does not pass here: it talks to /v1/state only.
+HASH="$(caddy hash-password --plaintext "$(cat /etc/localhost/site-password)")"
+AUTH=basic_auth
+if caddy version | grep -Eq '^v?2\.[0-7]\.'; then AUTH=basicauth; fi
+cat > /etc/caddy/Caddyfile <<CADDY
+$DOMAIN {
+	encode gzip
+	@site not path /v1/*
+	$AUTH @site {
+		$USER_NAME $HASH
+	}
+	reverse_proxy 127.0.0.1:8080
+}
+CADDY
+caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null 2>&1 || {
+  echo "the Caddyfile is not valid: caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile" >&2
+  exit 1
+}
+systemctl daemon-reload
+systemctl enable -q localhost-serve localhost-agents caddy
+systemctl restart localhost-serve caddy
+
+if grep -Eq '^(ANTHROPIC_API_KEY|SEARCH_API_KEY|GOOGLE_PLACES_KEY)=$' sandbox/.env; then
+  systemctl stop localhost-agents 2>/dev/null || true
+  AGENTS="not started: put the three keys in $REPO/sandbox/.env (sudo nano), then run this again"
+else
+  systemctl restart localhost-agents
+  AGENTS="running: one tick a minute, at most \$$(sed -n 's/^LOCALHOST_COST_CAP=//p' /etc/localhost/agents.env) a tick, calendar in $ZONE"
+fi
+
+cat <<DONE
+
+Localhost is on https://$DOMAIN
+  the site asks for    user $USER_NAME, password $(cat /etc/localhost/site-password)
+  the agents           $AGENTS
+  the phone app        EXPO_PUBLIC_API_URL=https://$DOMAIN  EXPO_PUBLIC_USER=$USER_NAME
+                       EXPO_PUBLIC_APP_KEY is APP_KEY in /etc/localhost/serve.env
+  what happened        journalctl -u localhost-agents -f, and $REPO/home/logs/runs.jsonl
+  crawl now            sudo docker exec -e LOCALHOST_EVENT=crawl localhost-agents home/skills/localhost/crawl.py
+DONE

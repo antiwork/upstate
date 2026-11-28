@@ -1,0 +1,164 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Localhost on one server. One EC2 instance with a fixed address runs the agents, mote serve, the front and the
+  web build. Nothing else is made: no load balancer, no database, no key pair. You reach the server with
+  Session Manager, so port 22 stays closed.
+
+Parameters:
+  InstanceType:
+    Type: String
+    Default: t3.small
+    Description: 2 GB of memory is enough to build the web app and run both containers.
+  Image:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
+    Description: Ubuntu 24.04. Leave it as it is.
+  DomainName:
+    Type: String
+    Default: ''
+    Description: The domain of the site, such as iocaihost.com. Only used with HostedZoneId.
+  HostedZoneId:
+    Type: String
+    Default: ''
+    Description: >-
+      The Route 53 hosted zone of the domain. With it, the record that points the domain at the server is made
+      here. Leave it empty when the DNS of the domain is somewhere else, and point an A record at the address
+      in the outputs yourself.
+
+Conditions:
+  MakeRecord: !And
+    - !Not [!Equals [!Ref HostedZoneId, '']]
+    - !Not [!Equals [!Ref DomainName, '']]
+
+Resources:
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore
+
+  Profile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref Role
+
+  Firewall:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Localhost. The web from anywhere, and nothing else in.
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+          Description: HTTP, which Caddy needs to get its certificate and sends on to HTTPS
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: HTTPS
+        - IpProtocol: udp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: 0.0.0.0/0
+          Description: HTTP/3
+
+  Server:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref Image
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref Profile
+      SecurityGroupIds:
+        - !GetAtt Firewall.GroupId
+      MetadataOptions:
+        HttpTokens: required
+        # One hop: a container cannot reach the credentials of the server's role, whatever a crawled page says.
+        HttpPutResponseHopLimit: 1
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            VolumeSize: 20
+            VolumeType: gp3
+            Encrypted: true
+      Tags:
+        - Key: Name
+          Value: localhost
+      UserData:
+        Fn::Base64: |
+          #!/bin/sh
+          # Only what deploy/setup.sh needs. The repository is private, so a person clones it and runs the setup.
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -y -qq docker.io caddy openssl git
+          systemctl stop caddy
+
+  Address:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+      InstanceId: !Ref Server
+
+  # The houses, the picks and the taste are files on the server's one disk. A snapshot of it each day, kept a week.
+  BackupRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: dlm.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AWSDataLifecycleManagerServiceRole
+
+  Backups:
+    Type: AWS::DLM::LifecyclePolicy
+    Properties:
+      Description: Localhost - a snapshot of the disk of the server each day - kept for a week
+      State: ENABLED
+      ExecutionRoleArn: !GetAtt BackupRole.Arn
+      PolicyDetails:
+        ResourceTypes:
+          - INSTANCE
+        TargetTags:
+          - Key: Name
+            Value: localhost
+        Schedules:
+          - Name: daily
+            CopyTags: true
+            CreateRule:
+              Interval: 24
+              IntervalUnit: HOURS
+              Times:
+                - '08:00'
+            RetainRule:
+              Count: 7
+
+  Record:
+    Type: AWS::Route53::RecordSet
+    Condition: MakeRecord
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref DomainName
+      Type: A
+      TTL: '300'
+      ResourceRecords:
+        - !Ref Address
+
+Outputs:
+  Address:
+    Description: Point an A record of the domain at this, unless a hosted zone was given.
+    Value: !Ref Address
+  Connect:
+    Description: A shell on the server, with the Session Manager plugin of the AWS CLI. The console has a Connect button too.
+    Value: !Sub aws ssm start-session --target ${Server} --region ${AWS::Region}

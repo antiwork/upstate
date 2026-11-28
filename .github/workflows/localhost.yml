@@ -1,0 +1,134 @@
+name: localhost
+
+# The Localhost build in localhost/: its scripts, its app, and its whole server setup, run for real on the same Ubuntu
+# the server uses. It runs only when that folder changes, and touches nothing else in the repository.
+
+on:
+  push:
+    branches: [main]
+    paths: ['localhost/**', '.github/workflows/localhost.yml']
+  workflow_dispatch:
+
+concurrency:
+  group: localhost-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: localhost
+
+jobs:
+  scripts:
+    name: Scripts and template
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install mote, at the commit the sandbox uses
+        run: pip install "$(sed -n 's/^RUN pip install --no-cache-dir "\(git+.*\)"$/\1/p' sandbox/Dockerfile)" cfn-lint
+      - name: Tests
+        run: python -m unittest discover tests
+      - name: The AWS template
+        run: cfn-lint deploy/aws.yaml
+      - name: The shell scripts
+        run: shellcheck -S warning deploy/setup.sh sandbox/run sandbox/serve
+
+  app:
+    name: App
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: localhost/app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: localhost/app/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Typecheck
+        run: npx tsc --noEmit
+      - name: The web build
+        run: npx expo export --platform web
+      - name: The iOS and Android bundles
+        run: npx expo export --platform ios --platform android --output-dir /tmp/native
+
+  server:
+    name: The whole server, set up for real
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: First run of the setup, with no keys yet
+        run: |
+          sudo deploy/setup.sh localhost America/New_York | tee /tmp/first.txt
+          grep -q "not started: put the three keys" /tmp/first.txt
+          sudo sha256sum /etc/localhost/serve.env /etc/localhost/site-password > /tmp/keys.before
+
+      - name: The site asks for its password, and the app's server answers only for the state
+        run: |
+          set -x
+          person="$(sed -n 's/^user:[[:space:]]*//p' home/regions/*/region.md | head -1)"
+          password="$(sudo cat /etc/localhost/site-password)"
+          app_key="$(sudo sed -n 's/^APP_KEY=//p' /etc/localhost/serve.env)"
+          code() { curl -sk -o /tmp/body -w '%{http_code}' "$@"; }
+          for try in $(seq 1 30); do [ "$(code https://localhost/)" = 401 ] && break; sleep 2; done
+          test "$(code https://localhost/)" = 401
+          test "$(code -u "$person:wrong" https://localhost/)" = 401
+          test "$(code -u "$person:$password" https://localhost/)" = 200
+          grep -qi "<html" /tmp/body
+          test "$(code -u "$person:$password" https://localhost/saved)" = 200
+          test "$(code http://localhost/ )" = 308
+          # The phone app is not asked for the password: it has the app key, and may read and write the state only.
+          test "$(code -H "Authorization: Bearer nope" "https://localhost/v1/state?user=$person")" = 401
+          test "$(code -H "Authorization: Bearer $app_key" "https://localhost/v1/state?user=$person")" = 404
+          test "$(code -X PATCH -H "Authorization: Bearer $app_key" -d '{"client": {"push_token": "ExponentPushToken[ci]"}}' "https://localhost/v1/state?user=$person")" = 200
+          test "$(code -H "Authorization: Bearer $app_key" "https://localhost/v1/state?user=$person")" = 200
+          grep -q "ExponentPushToken" /tmp/body
+          test "$(code -X PATCH -H "Authorization: Bearer $app_key" -d '{"display": {}}' "https://localhost/v1/state?user=$person")" = 400
+          case "$(code -X POST -H "Authorization: Bearer $app_key" -d '{"messages": [{"role": "user", "content": "hi"}]}' https://localhost/v1/chat/completions)" in 404|405|501) ;; *) exit 1 ;; esac
+          # The web build was made with the app key and the user of the region file.
+          grep -rq "$app_key" app/dist/_expo
+          # The app's server cannot write outside the sessions, holds no key of the crawl, and is not root.
+          ! sudo docker exec localhost-serve touch /repo/home/BODY.md
+          test "$(sudo docker exec localhost-serve env | grep -c 'SEARCH_API_KEY\|GOOGLE_PLACES_KEY\|ANTHROPIC_API_KEY')" = 0
+          test "$(sudo docker exec localhost-serve id -u)" != 0
+
+      - name: Second run with keys, where the agents start and no key is replaced
+        run: |
+          printf 'ANTHROPIC_API_KEY=not-a-real-key\nSEARCH_API_KEY=not-a-real-key\nGOOGLE_PLACES_KEY=not-a-real-key\n' | sudo tee sandbox/.env >/dev/null
+          sudo deploy/setup.sh localhost America/New_York | tee /tmp/second.txt
+          grep -q "running: one tick a minute" /tmp/second.txt
+          sudo sha256sum /etc/localhost/serve.env /etc/localhost/site-password | diff - /tmp/keys.before
+
+      - name: The agents run in their sandbox
+        run: |
+          set -x
+          for try in $(seq 1 30); do sudo docker exec localhost-agents true 2>/dev/null && break; sleep 2; done
+          systemctl is-active localhost-agents localhost-serve caddy
+          test "$(sudo docker exec localhost-agents id -u)" = "$(id -u)"
+          test "$(sudo docker exec localhost-agents date +%Z)" != UTC
+          sudo docker exec localhost-agents mote calendar | tee /tmp/calendar.txt
+          for event in crawl extract verify picks feedback; do grep -q " $event " /tmp/calendar.txt; done
+          # Airbnb cannot be reached from inside, and the keys of the app's server are not there.
+          test "$(sudo docker exec localhost-agents python3 -c 'import socket; print(socket.gethostbyname("www.airbnb.com"))')" = 0.0.0.0
+          test "$(sudo docker exec localhost-agents env | grep -c 'MOTE_KEY\|APP_KEY')" = 0
+          ! sudo docker exec localhost-agents cat sandbox/.env
+          # One tick under the cost cap, and the server for other agents.
+          sudo docker exec localhost-agents bin/tick
+          printf '%s\n' '{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}' | sudo docker exec -i localhost-agents bin/mcp | grep -q request_booking
+          sudo docker exec -e LOCALHOST_COST_CAP= localhost-agents bin/tick && exit 1 || true
+
+      - name: What the services said, when something failed
+        if: failure()
+        run: |
+          sudo systemctl status localhost-agents localhost-serve caddy --no-pager || true
+          sudo journalctl -u localhost-agents -u localhost-serve -u caddy --no-pager -n 120 || true
+          sudo docker ps -a || true
+          sudo cat /etc/caddy/Caddyfile | sed 's/\$2[aby]\$.*/<hash>/' || true

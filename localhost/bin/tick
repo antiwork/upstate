@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Run the calendar events that are due, under a cost cap. Something outside calls this each minute.
+
+    LOCALHOST_COST_CAP=2.00 bin/tick
+
+mote sets no limit on what a run may spend, so the caller does: this script starts `mote calendar run`, adds up what
+its sessions have used from the `.usage` files that mote writes after each model call, and stops the run when that
+passes LOCALHOST_COST_CAP dollars. With no cap set it refuses to start. One line for each tick that did something
+goes to home/logs/runs.jsonl. With LOCALHOST_COMMIT=1 it commits what changed in the home when the run is over."""
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+HOME = Path(os.environ.get("MOTE_HOME") or ROOT / "home").resolve()
+PRICES = {k: v for k, v in json.loads((ROOT / "bin" / "prices.json").read_text()).items() if isinstance(v, dict)}
+DEAREST = {part: max(p[part] for p in PRICES.values()) for part in ("in", "read", "write", "out")}
+
+
+def model_of(usage):
+    """The model of the session that a `.usage` file belongs to: it is in the first line of the transcript."""
+    try:
+        with usage.with_suffix(".jsonl").open() as f:
+            return json.loads(f.readline()).get("model", "")
+    except (OSError, ValueError):
+        return ""
+
+
+def spent(since):
+    """(dollars, tokens) used by the sessions that began after `since`. A calendar event is always a new session, and
+    the name of a session starts with the time it began, so a session of an earlier tick is not counted twice."""
+    first = time.strftime("%Y%m%d-%H%M%S", time.localtime(since))
+    dollars, tokens = 0.0, 0
+    for usage in (HOME / "sessions").glob("*.usage"):
+        if usage.name[:15] < first:
+            continue
+        price = PRICES.get(model_of(usage), DEAREST)
+        for line in usage.read_text(errors="replace").splitlines():
+            try:
+                call = json.loads(line)
+            except ValueError:
+                continue
+            for part in ("in", "read", "write", "out"):
+                dollars += call.get(part, 0) * price[part] / 1e6
+                tokens += call.get(part, 0)
+    return dollars, tokens
+
+
+def commit(said):
+    """One commit of what the run changed in the home. A machine with no git, or a folder that is no repository, has none."""
+    git = ["git", "-C", str(ROOT), "-c", "user.name=localhost", "-c", "user.email=localhost@localhost"]
+    try:
+        subprocess.run([*git, "add", "--", str(HOME)], capture_output=True)
+        if subprocess.run([*git, "diff", "--cached", "--quiet", "--", str(HOME)], capture_output=True).returncode == 1:
+            subprocess.run([*git, "commit", "-q", "-m", f"home: {said.splitlines()[-1][:72] if said else 'calendar run'}", "--", str(HOME)], capture_output=True)
+    except OSError:
+        pass
+
+
+def main():
+    try:
+        cap = float(os.environ["LOCALHOST_COST_CAP"])
+    except (KeyError, ValueError):
+        print("LOCALHOST_COST_CAP is not set to a number of dollars: no run without a cost cap", file=sys.stderr)
+        return 2
+    started = time.time()
+    run = subprocess.Popen(["mote", "calendar", "run"], env={**os.environ, "MOTE_HOME": str(HOME)}, stdout=subprocess.PIPE,
+                           stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    stopped = False
+    while run.poll() is None:
+        time.sleep(2)
+        dollars, _ = spent(started)
+        if dollars > cap:
+            os.killpg(run.pid, signal.SIGKILL)
+            stopped = True
+            break
+    said = (run.communicate()[0] or "").strip()
+    dollars, tokens = spent(started)
+    if said:
+        print(said)
+    if stopped:
+        print(f"stopped at the cost cap: ${dollars:.2f} of ${cap:.2f}", file=sys.stderr)
+    if said or tokens:
+        (HOME / "logs").mkdir(exist_ok=True)
+        with (HOME / "logs" / "runs.jsonl").open("a") as f:
+            f.write(json.dumps({"at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(started)), "secs": round(time.time() - started),
+                                "dollars": round(dollars, 4), "tokens": tokens, "cap": cap, "stopped": stopped, "said": said[-2000:]}) + "\n")
+    if os.environ.get("LOCALHOST_COMMIT") == "1" and (said or tokens):
+        commit(said)
+    return 3 if stopped else run.returncode or 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

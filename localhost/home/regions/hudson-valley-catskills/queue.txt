@@ -1,0 +1,10 @@
+Crawl queue. One line for each address the crawl found. `[ ]` is still to visit, `[x]` was kept, `[-]` was dropped.
+
+- [ ] https://redcottage.com/properties/catskills | hand: found by web search, 2026-11-28
+- [ ] https://redcottage.com/property/phoenicia-farmhouse | hand: found by web search, 2026-11-28
+- [ ] https://homesweethudson.com | hand: found by web search, 2026-11-28
+- [ ] https://artisanstays.us | hand: found by web search, 2026-11-28
+- [ ] https://catskillvacation.rentals/listings/320454 | hand: found by web search, 2026-11-28
+- [ ] https://crimson-catskills.com | hand: found by web search, 2026-11-28
+- [ ] https://alluvionvacations.com | hand: found by web search, 2026-11-28
+- [ ] https://camptons.lovable.app | hand: found by web search, 2026-11-28

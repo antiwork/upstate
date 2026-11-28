@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""An MCP server over stdio: how other agents read Localhost and file a request.
+
+    bin/mcp                                              newline-delimited JSON-RPC 2.0 on stdin and stdout
+    docker exec -i localhost-agents bin/mcp              the same, on the server, inside the sandbox
+
+The app is one view of the files in the home; this is another, for the agents a person already has. Four tools:
+
+    monthly_picks      the picks of a month (the newest, unless one is named), with why each was chosen
+    search_stays       the houses that passed every filter, by region, town, price, size and words
+    request_booking    records a request and tells the person by push. It does not book: there is no checkout here
+    pending_requests   what was asked for, and whether the person was told
+
+It answers from the same files and the same checks as everything else, so it never shows a house that the app would
+not, and a price is always the lowest the host states, or none. Standard library only."""
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "home" / "skills" / "localhost"))
+import bookings  # noqa: E402
+import lib  # noqa: E402
+import picks  # noqa: E402
+import property as schema  # noqa: E402
+
+PROTOCOL = "2025-06-18"
+SERVER = {"name": "localhost", "version": "1.0.0"}
+
+TOOLS = [
+    {"name": "monthly_picks",
+     "description": "The picks of one month: up to three houses that are not on Airbnb, each with the reason it was chosen, "
+                    "the response the person gave, and the host's own booking page.",
+     "inputSchema": {"type": "object", "properties": {
+         "month": {"type": "string", "description": "YYYY-MM; the newest month when left out"}}}},
+    {"name": "search_stays",
+     "description": "Search the houses that passed every filter: a whole house with a kitchen and a booking page of its own, "
+                    "not on Airbnb, at or above the trust threshold. Cheapest first; houses with no stated price last.",
+     "inputSchema": {"type": "object", "properties": {
+         "region": {"type": "string", "description": "the folder name of a region, or a part of it"},
+         "town": {"type": "string"},
+         "max_price": {"type": "integer", "description": "nightly ceiling in dollars; houses with no stated price are kept"},
+         "sleeps": {"type": "integer", "description": "the smallest number of people the house must sleep"},
+         "words": {"type": "string", "description": "words that must all be in the description, such as: wood stove"},
+         "limit": {"type": "integer", "default": 20, "maximum": 100}}}},
+    {"name": "request_booking",
+     "description": "Ask for a stay. This does not book anything: it records the request and the person gets a push, so they "
+                    "or their own agent can finish it on the host's site.",
+     "inputSchema": {"type": "object", "required": ["house", "check_in", "check_out"], "properties": {
+         "house": {"type": "string", "description": "the slug of a house, from monthly_picks or search_stays"},
+         "check_in": {"type": "string", "description": "YYYY-MM-DD"},
+         "check_out": {"type": "string", "description": "YYYY-MM-DD"},
+         "party": {"type": "integer", "description": "how many people; the party of the region file when left out"},
+         "note": {"type": "string"}}}},
+    {"name": "pending_requests",
+     "description": "Requests already on file, newest stay first, with whether the person was told.",
+     "inputSchema": {"type": "object", "properties": {"status": {"type": "string"}, "limit": {"type": "integer"}}}},
+]
+
+
+def stay(slug, region, keys, body):
+    known = keys["price_from"] != schema.UNKNOWN
+    return {"house": slug, "name": keys["name"], "town": keys["town"], "region": region["folder"].name,
+            "drive_minutes": keys["drive_minutes"], "sleeps": keys["sleeps"], "min_nights": keys["min_nights"],
+            "price_from": keys["price_from"] if known else None,
+            "price": f"from ${keys['price_from']:g}, check dates on site" if known else "no price stated, check price and dates on site",
+            "manager": keys["manager"], "booking_url": keys["booking_url"], "description": lib.section(body, "Description")}
+
+
+def monthly_picks(args):
+    months = picks.months()
+    path = picks.PICKS / f"{args['month']}.md" if args.get("month") else (months[-1] if months else None)
+    if not path or not path.exists():
+        raise ValueError(f"no picks for {args.get('month') or 'any month'} yet")
+    keys, chosen = picks.load(path)
+    houses = {slug: stay(slug, *rest) for slug, *rest in picks.houses()}
+    return {"month": keys.get("month"), "weekend": keys.get("weekend"), "sent": keys.get("sent"),
+            "picks": [{**houses.get(slug, {"house": slug, "name": pick.get("name"), "town": pick.get("town"), "gone": "no longer in the index"}),
+                       "why": pick.get("why"), "response": pick.get("response") or None} for slug, pick in chosen.items()]}
+
+
+def search_stays(args):
+    words = str(args.get("words") or "").lower().split()
+    rows = []
+    for slug, region, keys, body in picks.houses():
+        row = stay(slug, region, keys, body)
+        if (str(args.get("region") or "").lower() in row["region"].lower() and str(args.get("town") or "").lower() in row["town"].lower()
+                and (not args.get("max_price") or row["price_from"] is None or row["price_from"] <= int(args["max_price"]))
+                and row["sleeps"] >= int(args.get("sleeps") or 0) and all(w in row["description"].lower() for w in words)):
+            rows.append(row)
+    rows.sort(key=lambda r: (r["price_from"] is None, r["price_from"] or 0, r["name"]))
+    return {"count": len(rows), "stays": rows[:min(int(args.get("limit") or 20), 100)]}
+
+
+def request_booking(args):
+    request = bookings.create(args.get("house"), args.get("check_in"), args.get("check_out"), args.get("party"), args.get("note"))
+    told = "The person was told by push" if request["notified"] == "push sent" else f"The person was not told ({request['notified']})"
+    return {"request": request, "next": f"Nothing is booked. {told}. The booking is finished on the host's own site, at "
+                                        f"{request['booking_url']}. Localhost never takes payment and holds no inventory."}
+
+
+def pending_requests(args):
+    rows = bookings.listing(args.get("status"), int(args.get("limit") or 20))
+    return {"count": len(rows), "requests": rows}
+
+
+HANDLERS = {"monthly_picks": monthly_picks, "search_stays": search_stays, "request_booking": request_booking, "pending_requests": pending_requests}
+
+
+def handle(message):
+    """One JSON-RPC message in, one answer out, or None for a notification."""
+    method, ident, params = message.get("method"), message.get("id"), message.get("params") or {}
+    answer = lambda result: {"jsonrpc": "2.0", "id": ident, "result": result}
+    error = lambda code, text: {"jsonrpc": "2.0", "id": ident, "error": {"code": code, "message": text}}
+    if method == "initialize":
+        return answer({"protocolVersion": PROTOCOL, "capabilities": {"tools": {"listChanged": False}}, "serverInfo": SERVER})
+    if method == "ping":
+        return answer({})
+    if method == "tools/list":
+        return answer({"tools": TOOLS})
+    if method == "tools/call":
+        handler = HANDLERS.get(params.get("name"))
+        if not handler:
+            return error(-32602, f"unknown tool {params.get('name')!r}")
+        try:
+            payload, failed = handler(params.get("arguments") or {}), False
+        except (ValueError, SystemExit) as e:  # a refusal is an answer the caller can read and act on
+            payload, failed = {"error": str(e)}, True
+        return answer({"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}], "isError": failed})
+    if ident is None:
+        return None  # a notification: nothing to say
+    return error(-32601, f"unknown method {method!r}")
+
+
+def main():
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        try:
+            reply = handle(json.loads(line))
+        except ValueError:
+            reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}}
+        if reply is not None:
+            sys.stdout.write(json.dumps(reply) + "\n")
+            sys.stdout.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

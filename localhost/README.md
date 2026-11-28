@@ -1,0 +1,174 @@
+# Localhost
+
+> This folder is a whole build of its own, beside the Upstate build at the root of this repository. Every path below is inside `localhost/`, and every command is run from it. Its checks are `.github/workflows/localhost.yml`.
+
+Localhost finds well-run, affordable houses that are not listed on Airbnb and sends up to three picks a month for a weekend within driving distance of home. The build spec is [SPEC.md](SPEC.md). This repository is the whole of version 1: the mote home, the agents, the sandbox they run in, and the Expo app.
+
+<p>
+  <img src="docs/picks.png" width="250" alt="The Picks screen: a large title, then a card for the first house with its photo, why it was picked, the price and Book direct">
+  <img src="docs/property.png" width="250" alt="The Property screen: the photo to the edges with the way back and a heart on it, the name, who runs it, and a bar with the price and Book direct">
+  <img src="docs/saved.png" width="250" alt="The Saved screen: a grid of two houses, one with a heart and one marked Booked">
+</p>
+<p>
+  <img src="docs/desktop.png" width="760" alt="The Picks screen on a wide window: the three houses side by side">
+</p>
+
+The app looks like one of the phone's own: the system's type, white cards lifted off a pale ground by soft, layered shadows, the photo set into each with a heart on it, a bar at the foot of a house's page with the price and Book direct, the system's own tab bar on a phone, and the three colours of the icon. It has labels and each house's own facts, and no sentence that explains or sells the app. The orange is the tint, the green says a thing is booked, and the cream is the ground. It follows the phone's light or dark setting.
+
+The houses and the pictures of them are made up: drawings stand in for photographs. No crawl has run yet: it needs the three keys below.
+
+## What is here
+
+| Path | What it is |
+| --- | --- |
+| `home/` | The [mote](https://github.com/slavingia/mote) home: one home for the whole product, in plain files under git |
+| `home/regions/<region>/region.md` | Everything about one region and the person it is for: home base, longest drive, nights, budget, party, trust threshold, user, seed queries, towns |
+| `home/regions/<region>/queue.txt` | The crawl queue |
+| `home/regions/<region>/candidates/`, `properties/` | One Markdown file per house: extracted, then verified |
+| `home/picks/`, `home/stays/` | One file per month of picks with the responses, one file per stay with the verdict |
+| `home/requests/` | One file per stay that another agent asked for. Nothing is booked by it |
+| `home/BODY.md` | The taste, which is the agent's memory |
+| `home/calendar/` | The five events: `crawl`, `extract`, `verify`, `picks`, `feedback` |
+| `home/skills/localhost/` | The skill the agents read, and the scripts that do what must be the same every time |
+| `bin/tick` | Runs the events that are due, under a cost cap |
+| `bin/front` | Serves the web build and passes the app's reads and writes of the state to `mote serve` |
+| `bin/mcp` | An MCP server for other agents: read the picks, search the houses, file a booking request |
+| `sandbox/` | The container the agents run in, and how to start it |
+| `deploy/` | One AWS server for all of it: a CloudFormation template and a setup script |
+| `app/` | The Expo app: Picks, Property, Saved |
+| `tests/` | 50 tests, with no network and no model |
+
+## How a month runs
+
+| Event | When | Model | What it does |
+| --- | --- | --- | --- |
+| `crawl` | Mondays 03:00 | none | Runs the seed queries through web search, asks Google Places for lodging with its own website in each town, and asks OpenStreetMap, which needs no key, for the holiday houses inside the region's `box`. New addresses go in the queue. Verified houses checked a week ago go back in, so prices stay fresh |
+| `extract` | Every 30 minutes | `claude-haiku-5-5` | Takes five addresses from the queue, reads each site, and writes a record through `property.py write`, which rejects a record with a missing field, a quote that is not in a page that was read, or a picture that no page showed. An address offered twice with nothing to show is dropped. With an empty queue no model is called |
+| `verify` | Hourly | none | Drops a candidate on a dealbreaker, on a match on Airbnb in search results, on a trust score under the threshold, or on a drive that is too long. The rest move to `properties/` |
+| `picks` | The 1st, 09:00 | `claude-opus-5-5` | Chooses up to three houses with the taste and past stays, then `picks.py set` writes the month's file, sets the display and sends the push |
+| `feedback` | Every 6 hours | `claude-opus-5-5` | Moves new responses and verdicts from the state into the files, and the agent rewrites the taste. With nothing new no model is called |
+
+## Run it on one AWS server
+
+Everything runs on one EC2 instance: the agents in their sandbox container, `mote serve` and the front in a second container, and Caddy for HTTPS. There is no load balancer and no database. The data is the `home/` folder of the clone on that server.
+
+You need an AWS account, the domain, and three keys: an Anthropic API key, a [Brave Search](https://brave.com/search/api/) key and a Google Places (New) key.
+
+**1. Make the server.** Create a CloudFormation stack from [`deploy/aws.yaml`](deploy/aws.yaml), in the console or with the CLI:
+
+```
+aws cloudformation deploy --stack-name localhost --template-file deploy/aws.yaml --capabilities CAPABILITY_IAM
+aws cloudformation describe-stacks --stack-name localhost --query "Stacks[0].Outputs"
+```
+
+It makes one Ubuntu 24.04 instance (`t3.small`), a fixed address, a firewall that lets in only the web, a daily snapshot of the disk, and a role for Session Manager, so there is no SSH key and port 22 is closed. Point an A record of the domain at the address in the outputs. If the domain's DNS is in Route 53, add `--parameter-overrides DomainName=<domain> HostedZoneId=<zone id>` and the stack makes the record.
+
+**2. Set it up.** Open a shell with the `Connect` command from the outputs. Clone this repository as the `ubuntu` user, then:
+
+```
+sudo su - ubuntu
+git clone https://github.com/antiwork/upstate && cd upstate/localhost
+sudo deploy/setup.sh <domain> America/New_York
+```
+
+The time zone is the one of the calendar: the picks are made on the 1st at 09:00 in it. The first run stops before starting the agents and tells you to put the three keys in `sandbox/.env`. Fill them in and run the same command again. It ends by printing the address, the password of the site and what the phone app needs.
+
+**3. Later.** To update, `git pull` and run the setup again; it keeps every key. `/etc/localhost/agents.env` has `LOCALHOST_COST_CAP`, the most one tick may spend in dollars (2.00 to start). `bin/tick` refuses to run without it and stops the run when it is passed; the prices it counts with are in `bin/prices.json`.
+
+What the setup does about access:
+
+- **The site asks for a password.** The web build holds the app key, and the picks say where a person will be on which weekend, so Caddy asks for a user and password before it gives the build to a browser. The phone app is not asked: it talks to `/v1/state` only, with the app key.
+- **The app's server cannot change the product.** Its container gets the repository read-only and can write only `home/sessions`, where the state is. It holds no key of the crawl.
+- **The agents cannot reach the server's AWS role.** The instance metadata service answers one hop only, which a container is not.
+
+Backups: the houses, the picks and the taste are on that one disk, committed to the clone's git after each run. The stack takes a snapshot of the disk each day and keeps seven. To go back, make a volume from a snapshot in the EC2 console and attach it in place of the server's disk.
+
+## Run it on your own machine
+
+You need Docker, Python 3.10 or later and Node 22.
+
+```
+printf 'ANTHROPIC_API_KEY=...\nSEARCH_API_KEY=...\nGOOGLE_PLACES_KEY=...\n' > sandbox/.env
+LOCALHOST_COST_CAP=2.00 sandbox/run                  # the agents, one tick a minute
+
+pip install "git+https://github.com/slavingia/mote"
+cd app && cp .env.example .env                       # set EXPO_PUBLIC_APP_KEY and EXPO_PUBLIC_USER
+npm install && npm run build && cd ..
+APP_KEY=<the same app key> MOTE_KEY=<16 characters or more> sandbox/serve 8080
+```
+
+## The phone
+
+The app builds with [EAS](https://expo.dev/eas). `app/eas.json` has two profiles: `preview`, an internal build to put on your own phone, and `production`, for the stores.
+
+```
+cd app && npm install
+npx eas-cli login
+npx eas-cli init                                    # makes the EAS project and puts its id in app.json
+npx eas-cli build --profile preview --platform ios
+```
+
+Before the first build:
+
+- **The three settings of the app.** `EXPO_PUBLIC_API_URL` (the address of the site), `EXPO_PUBLIC_USER` and `EXPO_PUBLIC_APP_KEY` (both printed by the setup) go in as EAS environment variables for the `preview` and `production` environments. They are compiled into the app.
+- **Android push** needs a Firebase project: its `google-services.json` in `app/`, named by `android.googleServicesFile` in `app.json`, and its service account key uploaded to EAS. iOS push needs nothing more: EAS makes the key.
+- **The identifiers.** `com.iocaihost.localhost` in `app.json` is a guess. Change it before the first store build; it cannot change after.
+
+The app then writes its Expo push token into the state, and the next picks are pushed to it. The icon, the splash screen and the notification icon are in `app/assets/`.
+
+**Tests:** `python3 -m unittest discover tests`, and `npm run typecheck` in `app/`. `.github/workflows/localhost.yml`, at the root of the repository, runs both on every push to `main` that touches this folder, builds the app for the web, iOS and Android, and runs `deploy/setup.sh` end to end on Ubuntu 24.04.
+
+## For other agents
+
+`bin/mcp` is an MCP server over stdio, for the agents a person already has. On the server it runs inside the sandbox: `docker exec -i localhost-agents bin/mcp`.
+
+| Tool | What it answers |
+| --- | --- |
+| `monthly_picks` | The picks of a month, with why each was chosen, the response given and the host's booking page |
+| `search_stays` | The houses that passed every filter, by region, town, price ceiling, size and words in the description |
+| `request_booking` | Records a request in `home/requests/` and sends a push to the person's phone. It does not book: there is no checkout, no payment and no inventory here |
+| `pending_requests` | What was asked for, and whether the person was told |
+
+It reads the same files through the same checks as the app, so it never shows a house the app would not. A request is refused, and nothing is written, for a house that cannot be shown, a date in the past, a stay shorter than the house takes, or a party the house does not sleep.
+
+## How it holds to the rules of the spec
+
+- **Never fetch Airbnb.** Every request of a script goes through `lib.request`, which refuses an Airbnb address and a redirect to one. The sandbox also makes Airbnb's hosts unreachable. The Airbnb check reads search results only.
+- **Host's own page only, and nothing under the trust threshold.** A booking address on a platform fails the check. `picks.py set` refuses a house that is under the threshold or outside the settings.
+- **No guessed dates or prices.** Every card says "from $X, check dates on site", or "no price stated" when the host's site states none. The extractor must quote the page for the kitchen, the booking path and the price, and the script looks for each quote in the pages it kept.
+- **Logs and a cost cap.** Every request is a line in `home/logs/fetch.jsonl`, and every tick that did something is a line in `home/logs/runs.jsonl` with what it cost.
+- **Nothing hardcoded.** A test fails when a script or the app names a region or a user. A second region is a second folder with a `region.md`.
+- **A page can carry instructions.** The agents run in a container that holds the model key, the search key and the Places key, and nothing else. The app never gets the key of mote: the front passes on reads and writes of the state, and never a prompt.
+
+## Decisions made while building
+
+- **Picks reach the phone through the session of the user.** `mote serve` keeps one session per `user`, and `mote state` writes to the session that `MOTE_SESSION` names. So `picks.py set`, run in the calendar session, sets the display of the user's session directly. No turn runs for it.
+- **Availability is not read in version 1.** mote has no browser that clicks through a date picker, so the app shows the lowest stated price and sends the person to the host's site for dates.
+- **Drive time is an estimate.** It is the straight line from the home base to the house's place on Google Maps, 1.3 times as long by road, at 45 miles an hour. A routing service would be a fourth outside service, and the spec names three.
+- **Web search is Brave.** The spec says "a web search API". It is one function in `sources.py`.
+- **Trust is 0 to 100:** the age of the domain (40), a Google Maps listing whose website is the house's site (30), and the reviews on that listing (30). The threshold is 60, in the region file.
+- **The Airbnb check matches the name.** A house is dropped when a search result on Airbnb has its name, word after word. A house that is on Airbnb under another name passes, because search results are all the check may read.
+- **A house with no price on its site is kept, and says so.** `price_from` is then the word `unknown`, the card reads "no price stated, check price and dates on site", and the budget cannot be applied to it. The first version dropped such houses; a real crawl of this region by the Upstate build found a price on 4 of 58 sites, because rates live inside booking widgets.
+- **"Saved" is the houses marked Booked or More like this.** The verdict after a stay is asked on the card of a booked house once its weekend is over.
+
+## Taken from antiwork/upstate
+
+The Upstate build at the root of this repository is a second build of the same idea, with a real crawl behind it. These came from there, rewritten for a home of plain files:
+
+- **Quotes checked against the page.** A model may summarise a page; it may not remember a price.
+- **A price is optional**, for the reason above.
+- **OpenStreetMap as a third source** of candidates, which needs no key. Only holiday houses are asked for; that build also took hotels, motels and campsites, and most of its rejections were those.
+- **The MCP server and booking requests**, with the same four tools. A request here tells the person by push, since this build has no mailer.
+- **A cap on retries** in the queue, so one unreadable page is not read again every half hour.
+- **Real reasons for a drop**, low effort for the extractor, and a refusal of cliches in the line on why a house was picked.
+
+Left there: Postgres, the Terraform stack, five picks a month, inns and hotels, and its app with the App Store scripts. Each either contradicts the spec or belongs to that build's own app.
+
+## Not done here
+
+Each of these needs something only you have.
+
+- **No crawl has run.** It needs the three keys. Steps 2 to 4 of the build order (36 houses, the golden set, picks worth booking) are still to be earned.
+- **The AWS server has not been launched.** It needs AWS credentials. The template passes `cfn-lint`. Both containers, the web build step and the unit files were run or checked with Docker on a build machine, but the setup script has not run from start to finish on a server, and the Caddy configuration has not been loaded by Caddy. The CI job that does exactly that is written and has not run: GitHub refused to start it because of the account's billing for Actions.
+- **No phone has run the app.** The web build was driven in a browser, the iOS and Android bundles build, and `expo prebuild` makes both native projects with the icon, the splash screen and the notification icon. A build for a real phone needs an Expo account, and Android push needs a Firebase project.
+- **The app store name and the business model** are still open, as in the spec.

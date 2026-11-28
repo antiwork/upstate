@@ -1,0 +1,5 @@
+{
+  "note": "Dollars per million tokens: in, cache read, cache write, out. Anthropic list prices as of 2026-11. A model that is not here is counted at the highest prices in this file.",
+  "claude-opus-5-5": {"in": 4.0, "read": 0.2, "write": 5.0, "out": 20.0},
+  "claude-haiku-5-5": {"in": 0.1, "read": 0.01, "write": 0.125, "out": 0.5}
+}

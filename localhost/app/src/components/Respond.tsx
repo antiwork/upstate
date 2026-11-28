@@ -1,0 +1,125 @@
+import { Ionicons } from '@expo/vector-icons';
+import { useState } from 'react';
+import { Linking, Pressable, StyleSheet, Text, TextInput, View, type StyleProp, type ViewStyle } from 'react-native';
+
+import { isOver } from '../lib/format';
+import type { Pick, Response } from '../lib/state';
+import { useStore } from '../lib/store';
+import { radius, rounded, shadow, type, useTheme, wash } from '../lib/theme';
+import { Tap } from './Tap';
+
+/** "Book direct": the one filled button, which leaves for the host's own site. */
+export function Book({ pick, style }: { pick: Pick; style?: StyleProp<ViewStyle> }) {
+  const theme = useTheme();
+  return (
+    <Tap accessibilityRole="link" onPress={() => Linking.openURL(pick.booking_url)} style={[styles.book, rounded(radius.control), shadow.button, { backgroundColor: theme.tint }, style]}>
+      <Text style={[type.headline, { color: theme.onTint }]}>Book direct</Text>
+      <Ionicons name="arrow-up" size={15} color={theme.onTint} style={styles.out} />
+    </Tap>
+  );
+}
+
+/** "More like this", as a heart on the photo. Filled when it is the response; `plain` is the heart alone, on a white disc. */
+export function Heart({ slug, plain = false }: { slug: string; plain?: boolean }) {
+  const theme = useTheme();
+  const { state, respond } = useStore();
+  const on = state.client?.responses?.[slug]?.response === 'more_like_this';
+  return (
+    <Tap accessibilityRole="button" accessibilityLabel="More like this" accessibilityState={{ selected: on }} to={0.86} hitSlop={10} onPress={() => respond(slug, 'more_like_this')}>
+      {plain ? (
+        <View style={[styles.disc, shadow.float]}>
+          <Ionicons name={on ? 'heart' : 'heart-outline'} size={19} color={on ? theme.tint : '#221F1A'} />
+        </View>
+      ) : (
+        <View style={styles.heart}>
+          <Ionicons name="heart" size={27} color={on ? theme.tint : 'rgba(20,16,10,0.42)'} style={styles.layer} />
+          <Ionicons name="heart-outline" size={27} color="#FFFFFF" />
+        </View>
+      )}
+    </Tap>
+  );
+}
+
+const CHOICES: { value: Response; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
+  { value: 'booked', label: 'Booked', icon: 'checkmark-circle' },
+  { value: 'not_for_me', label: 'Not for me', icon: 'close-circle' },
+];
+
+/** "Booked" and "Not for me", side by side, and, after a stay that was booked, the one-line verdict. */
+export function Respond({ slug, pick }: { slug: string; pick: Pick }) {
+  const theme = useTheme();
+  const { state, respond, review } = useStore();
+  const response = state.client?.responses?.[slug]?.response;
+  const verdict = state.client?.verdicts?.[slug]?.text;
+  const [draft, setDraft] = useState('');
+  const stayed = response === 'booked' && isOver(pick.weekend, pick.nights);
+  const colour = { booked: theme.green, not_for_me: theme.label, more_like_this: theme.tint };
+
+  return (
+    <View style={styles.all}>
+      <View style={styles.choices}>
+        {CHOICES.map(({ value, label, icon }) => {
+          const on = response === value;
+          return (
+            <View key={value} style={styles.choice}>
+              <Tap
+                accessibilityRole="button"
+                accessibilityState={{ selected: on }}
+                onPress={() => respond(slug, value)}
+                style={[styles.quiet, rounded(radius.control), { borderColor: on ? colour[value] : theme.separator, backgroundColor: on ? wash(colour[value], 0.08) : theme.card }]}>
+                {on && <Ionicons name={icon} size={17} color={colour[value]} />}
+                <Text style={[type.subhead, styles.quietText, { color: on ? colour[value] : theme.label }]} numberOfLines={1}>
+                  {label}
+                </Text>
+              </Tap>
+            </View>
+          );
+        })}
+      </View>
+      {stayed &&
+        (verdict ? (
+          <View style={[styles.verdict, rounded(radius.control), { backgroundColor: theme.fill }]}>
+            <Text style={[type.footnote, { color: theme.secondary }]}>Your verdict</Text>
+            <Text style={[type.body, { color: theme.label }]}>{verdict}</Text>
+          </View>
+        ) : (
+          <View style={styles.review}>
+            <Text style={[type.headline, { color: theme.label }]}>How was it?</Text>
+            <View style={[styles.field, rounded(radius.control), { backgroundColor: theme.fill }]}>
+              <TextInput
+                value={draft}
+                onChangeText={setDraft}
+                onSubmitEditing={() => review(slug, draft)}
+                placeholder="One line"
+                placeholderTextColor={theme.tertiary}
+                maxLength={200}
+                returnKeyType="send"
+                accessibilityLabel={`Your verdict on ${pick.name}`}
+                style={[type.body, styles.input, { color: theme.label }]}
+              />
+              <Pressable accessibilityRole="button" accessibilityLabel="Save your verdict" disabled={!draft.trim()} onPress={() => review(slug, draft)} hitSlop={8}>
+                <Ionicons name="arrow-up-circle" size={30} color={draft.trim() ? theme.tint : theme.tertiary} />
+              </Pressable>
+            </View>
+          </View>
+        ))}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  all: { gap: 10 },
+  book: { height: 48, paddingHorizontal: 22, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
+  out: { transform: [{ rotate: '45deg' }] },
+  disc: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.96)' },
+  heart: { width: 30, height: 30, alignItems: 'center', justifyContent: 'center' },
+  layer: { position: 'absolute' },
+  choices: { flexDirection: 'row', gap: 10 },
+  choice: { flex: 1 },
+  quiet: { height: 44, borderWidth: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 8 },
+  quietText: { fontWeight: '600' },
+  review: { gap: 8, marginTop: 6 },
+  field: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 14, paddingRight: 8, height: 46 },
+  input: { flex: 1, minWidth: 0, lineHeight: undefined, paddingVertical: 0 },
+  verdict: { gap: 2, padding: 14, marginTop: 6 },
+});

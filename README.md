@@ -55,6 +55,32 @@ export ANTHROPIC_API_KEY=…                    # the only credential the agent'
 `mote` must be on PATH for the agents (`MOTE_BIN` overrides). The crawl prints one JSON line per turn
 with the tokens and dollars it spent, and a final block with the budget and the queue.
 
+
+### Building and shipping the app
+
+```sh
+cd mobile
+npm install
+npx expo prebuild -p ios --clean                       # generates ios/ from app.config.ts
+xcodebuild -workspace ios/Upstate.xcworkspace -scheme Upstate -configuration Release \
+  -destination 'generic/platform=iOS' -archivePath /tmp/Upstate.xcarchive \
+  DEVELOPMENT_TEAM=66LJACJ2U7 -allowProvisioningUpdates \
+  -authenticationKeyPath "$ASC_KEY_PATH" -authenticationKeyID "$ASC_KEY_ID" \
+  -authenticationKeyIssuerID "$ASC_ISSUER_ID" archive
+xcodebuild -exportArchive -archivePath /tmp/Upstate.xcarchive -exportPath /tmp/Upstate-export \
+  -exportOptionsPlist <manual, app-store-connect, profile "Upstate App Store 2">
+python3 ../scripts/ship_ios.py --ipa /tmp/Upstate-export/Upstate.ipa --version 0.1.0 --submit
+```
+
+`scripts/asc.py` is a 90-line App Store Connect client (ES256 via the `openssl` binary) and
+`scripts/ship_ios.py` uploads, waits for processing, creates the version, attaches the build, fills
+the listing and submits. **Apple will not let an API client create the app record itself** — that one
+step is `Apps → + → New App` in the web UI.
+
+Keeping the beta host up: the web service and the tunnel run as persistent background processes; the
+LaunchAgents for making that survive a reboot are written to `~/Library/LaunchAgents/com.gumroad.upstate-*.plist`
+and must be `launchctl bootstrap`ed from a normal login shell (the gateway blocks launchctl).
+
 ## What one crawl turn does
 
 ```

@@ -6,7 +6,7 @@ Localhost finds well-run, affordable houses that are not listed on Airbnb and se
 
 <p>
   <img src="docs/picks.png" width="250" alt="The Picks screen: a large title, then a card for the first house with its photo, why it was picked, the price and Book direct">
-  <img src="docs/property.png" width="250" alt="The Property screen: the photo to the edges with the way back and a heart on it, the name, who runs it and their number, and a bar with the price and Book direct">
+  <img src="docs/property.png" width="250" alt="The Property screen: the photo to the edges with the way back and Booked on it, the name, who runs it and their number, and a bar with the price and Book direct">
   <img src="docs/saved.png" width="250" alt="The Saved screen: a grid of two houses, one with a heart and one marked Booked">
 </p>
 <p>

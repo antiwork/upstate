@@ -19,11 +19,21 @@ export function Book({ pick, style }: { pick: Pick; style?: StyleProp<ViewStyle>
   );
 }
 
-/** "More like this", as a heart on the photo. Filled when it is the response; `plain` is the heart alone, on a white disc. */
+/** "More like this", as a heart on the photo. Filled when it is the response; `plain` is the heart alone, on a white disc.
+ * A booked house is saved by its booking, so it shows "Booked" there instead, as on Saved, with nothing to tap that would undo it. */
 export function Heart({ slug, plain = false }: { slug: string; plain?: boolean }) {
   const theme = useTheme();
   const { state, respond } = useStore();
-  const on = state.client?.responses?.[slug]?.response === 'more_like_this';
+  const response = state.client?.responses?.[slug]?.response;
+  if (response === 'booked') {
+    return (
+      <View accessible accessibilityLabel="Booked" style={[styles.booked, plain ? [styles.bookedPlain, shadow.float] : shadow.pill]}>
+        <Ionicons name="checkmark-circle" size={plain ? 17 : 14} color={theme.green} />
+        <Text style={[plain ? type.subhead : type.caption, styles.bookedText]}>Booked</Text>
+      </View>
+    );
+  }
+  const on = response === 'more_like_this';
   return (
     <Tap accessibilityRole="button" accessibilityLabel="More like this" accessibilityState={{ selected: on }} to={0.86} hitSlop={10} onPress={() => respond(slug, 'more_like_this')}>
       {plain ? (
@@ -115,6 +125,9 @@ const styles = StyleSheet.create({
   disc: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.96)' },
   heart: { width: 30, height: 30, alignItems: 'center', justifyContent: 'center' },
   layer: { position: 'absolute' },
+  booked: { flexDirection: 'row', alignItems: 'center', gap: 5, height: 28, paddingHorizontal: 10, borderRadius: 14, margin: 2, backgroundColor: 'rgba(255,255,255,0.96)' },  // the drive plate's size, beside it
+  bookedPlain: { height: 36, paddingLeft: 10, paddingRight: 12, borderRadius: 18, margin: 0 },  // the Back disc's height
+  bookedText: { color: '#221F1A' },
   choices: { flexDirection: 'row', gap: 10 },
   choice: { flex: 1 },
   quiet: { height: 44, borderWidth: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 8 },

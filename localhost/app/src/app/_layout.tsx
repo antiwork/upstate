@@ -10,8 +10,8 @@ import { type, useTheme } from '../lib/theme';
 function Screens() {
   const theme = useTheme();
   const { account, problem } = useAccount();
-  // Until the server says who is signed in, the ground alone: no sign-in screen that flashes by, and a link to a
-  // house still opens the house.
+  // Until the server says who is signed in, the ground alone: no page of the waitlist that flashes by, and a link to a
+  // house still opens the house. Signed out, a link to any other screen lands on the waitlist's; signed in, on the picks.
   if (account === undefined) {
     return (
       <View style={[styles.wait, { backgroundColor: theme.ground }]}>
@@ -24,12 +24,14 @@ function Screens() {
       {account && <Push />}
       {/* No bar at the top of any screen: a house's own page puts its way back on the photo. */}
       <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: theme.ground } }}>
-        <Stack.Protected guard={account !== null}>
+        <Stack.Protected guard={account !== null} redirectTo="/welcome">
           <Stack.Screen name="(tabs)" />
           <Stack.Screen name="property/[slug]" />
         </Stack.Protected>
-        <Stack.Protected guard={account === null}>
+        <Stack.Protected guard={account === null} redirectTo="/">
+          <Stack.Screen name="welcome" />
           <Stack.Screen name="sign-in" />
+          <Stack.Screen name="join" />
         </Stack.Protected>
       </Stack>
     </>

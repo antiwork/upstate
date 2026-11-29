@@ -32,12 +32,12 @@ The houses and the pictures of them are made up: drawings stand in for photograp
 | `home/skills/localhost/` | The skill the agents read, and the scripts that do what must be the same every time |
 | `bin/tick` | Runs the events that are due, under a cost cap |
 | `bin/front` | Serves the web build, signs people in, and passes each account's reads and writes of its own state to `mote serve` |
-| `bin/auth.py`, `bin/accounts` | The accounts: email and password, passkeys and sessions, in one SQLite file. `bin/accounts` lists them, links one to the user of a region, sets a password and deletes one |
+| `bin/auth.py`, `bin/accounts` | The accounts: email and password, passkeys and sessions, the invites and the waitlist, in one SQLite file. `bin/accounts` lists the accounts and the waitlist, makes an invite, takes an email off the waitlist, links an account to the user of a region, sets a password and deletes one |
 | `bin/mcp` | An MCP server for other agents: read the picks, search the houses, file a booking request |
 | `sandbox/` | The container the agents run in, and how to start it |
 | `deploy/` | One AWS server for all of it: a CloudFormation template, a setup script, and the relay to Claude on Amazon Bedrock |
-| `app/` | The Expo app: sign-in, Picks, Property, Saved, Account |
-| `tests/` | 58 tests, with no network and no model |
+| `app/` | The Expo app: the welcome page with the waitlist, sign-in, the sign-up of an invite, Picks, Property, Saved, Account |
+| `tests/` | 59 tests, with no network and no model |
 
 ## How a month runs
 
@@ -90,7 +90,8 @@ printf https://203-0-113-7.sslip.io | npx wrangler secret put ORIGIN
 
 What the setup does about access:
 
-- **Each person signs in, and sees only their own picks.** People make an account at the site with an email and a password, and the site offers a passkey right after, with which they sign in from then on. Each account reads and writes only its own state. A new account starts empty: the agents pick for the user a region file names, and an account sees those picks once it is linked to that user, with `sudo docker exec localhost-serve bin/accounts link <email> <user>`.
+- **Signed out, the site is a welcome page and a waitlist.** It says what Localhost is, shows a screen of the app, and takes an email for the waitlist, which `bin/accounts waitlist` lists. An account takes an invite: a link that `sudo docker exec localhost-serve bin/accounts invite [<user>]` prints, good for one account within 14 days, and sent by hand.
+- **Each person signs in, and sees only their own picks.** The invite's page makes the account with an email and a password, and offers a passkey right after, with which they sign in from then on. Each account reads and writes only its own state. The agents pick for the user a region file names: an invite that names that user gives its account those picks, and any other account starts empty until `bin/accounts link <email> <user>` links it.
 - **What signing in keeps.** Passwords are hashed with scrypt, and five wrong tries lock an address for 15 minutes. A session is a cookie that no script of the page can read, and the phone app keeps its own in the keychain; the server keeps only its SHA-256, and ends it after 90 days unused. A write must come from the site.
 - **The app's server cannot change the product.** Its container gets the repository read-only and can write only `home/sessions`, where the state is, and `/var/lib/localhost`, where the accounts are. It holds no key of the crawl, and the agents' container cannot read the accounts.
 - **The agents cannot reach the server's AWS role.** The instance metadata service answers one hop only, which a container is not. With Bedrock, the relay on the host uses the role for them, for Claude only.
@@ -108,8 +109,8 @@ LOCALHOST_COST_CAP=2.00 sandbox/run                  # the agents, one tick a mi
 pip install "git+https://github.com/slavingia/mote"
 cd app && cp .env.example .env
 npm install && npm run build && cd ..
-MOTE_KEY=<16 characters or more> sandbox/serve 8080   # then make an account at http://localhost:8080
-bin/accounts link <your email> <the user of a region file>
+MOTE_KEY=<16 characters or more> sandbox/serve 8080   # the site, on http://localhost:8080
+bin/accounts invite <the user of a region file>      # prints the link that makes your account
 ```
 
 The accounts go in `~/.local/share/localhost/accounts.sqlite3`, or the file `ACCOUNTS` names.
@@ -127,7 +128,7 @@ npx eas-cli build --profile preview --platform ios
 
 Before the first build:
 
-- **The one setting of the app.** `EXPO_PUBLIC_API_URL`, the address of the site, which the setup prints, goes in as an EAS environment variable for the `preview` and `production` environments. It is compiled into the app, and holds no key: people sign in in the app with the account they made, or make one there.
+- **The one setting of the app.** `EXPO_PUBLIC_API_URL`, the address of the site, which the setup prints, goes in as an EAS environment variable for the `preview` and `production` environments. It is compiled into the app, and holds no key: people sign in in the app with the account that their invite made at the site, or join the waitlist there.
 - **Android push** needs a Firebase project: its `google-services.json` in `app/`, named by `android.googleServicesFile` in `app.json`, and its service account key uploaded to EAS. iOS push needs nothing more: EAS makes the key.
 - **The identifiers.** `com.iocaihost.localhost` in `app.json` is a guess. Change it before the first store build; it cannot change after.
 
@@ -168,7 +169,8 @@ It reads the same files through the same checks as the app, so it never shows a 
 - **A house with no price on its site is kept, and says so.** `price_from` is then the word `unknown`, the card reads "no price stated, check price and dates on site", and the budget cannot be applied to it. The first version dropped such houses; a real crawl of this region by the Upstate build found a price on 4 of 58 sites, because rates live inside booking widgets.
 - **"Saved" is the houses marked Booked or More like this.** The verdict after a stay is asked on the card of a booked house once its weekend is over.
 - **The accounts are in the front, not in mote.** `mote serve` has one key and keeps one session per `user`, so the front holds the accounts and gives each one a user of its own, `a-` and 12 random hex characters, which it alone names to mote. The agents' files stay plain files; the accounts are the one database, a SQLite file.
-- **A passkey is offered, not required.** Signing up takes an email and a password, which every browser and the phone app can do, and the site asks for a passkey right after. An account may hold several, one per device, and removes them on its Account page.
+- **Accounts by invite, and a waitlist for everyone else.** Each account is a person whose picks the agents make, at a cost, so the site has no open sign-up. An invite is used once, and the server keeps only the SHA-256 of its token. The waitlist keeps an email and the time alone, takes at most 100 an hour and 10,000 in all, and answers the same for an email it already has or an account's, so it tells no one who is there.
+- **A passkey is offered, not required.** Signing up takes an invite, an email and a password, which every browser can do, and the site asks for a passkey right after. An account may hold several, one per device, and removes them on its Account page.
 
 ## Taken from antiwork/upstate
 
@@ -190,7 +192,7 @@ Each of these needs something only you have.
 - **No crawl has run.** It needs the Brave Search and Google Places keys; Claude can come from Amazon Bedrock. Steps 2 to 4 of the build order (36 houses, the golden set, picks worth booking) are still to be earned.
 - **The server runs without its agents.** The stack is up, and the setup ran on it from start to finish, with Claude on Amazon Bedrock through the server's role. CI runs the whole setup on a fresh Ubuntu on each push. The agents start once the two keys are in `sandbox/.env`.
 - **No phone has run the app.** The web build was driven in a browser, the iOS and Android bundles build, and `expo prebuild` makes both native projects with the icon, the splash screen and the notification icon. A build for a real phone needs an Expo account, and Android push needs a Firebase project.
-- **No mail.** An address is never checked, and a forgotten password cannot be reset from the site: on the server, `bin/accounts password <email>` reads a new one from stdin. Reset links need a mail service.
+- **No mail.** An address is never checked, an invite goes out by hand, and a forgotten password cannot be reset from the site: on the server, `bin/accounts password <email>` reads a new one from stdin. Reset links need a mail service.
 - **Passkeys only on the site.** The phone app signs in with the password. Passkeys in it need the app's Apple team in an `apple-app-site-association` file on the domain, and a native module.
-- **Picks for one person.** The agents pick for the user a region file names. Another person's account stays empty until it is linked to a user that a region file names: that same user, which shares its picks, or one of their own in a second region file.
+- **Picks for one person.** The agents pick for the user a region file names. Another person's account stays empty unless their invite or `bin/accounts link` gives it a user that a region file names: that same user, which shares its picks, or one of their own in a second region file.
 - **The app store name and the business model** are still open, as in the spec.

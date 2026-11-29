@@ -2,11 +2,16 @@
 """The accounts of the app, from the command line (bin/auth.py keeps them, in $ACCOUNTS).
 
     bin/accounts list                  each account: its email, its user, its passkeys, when it was made
+    bin/accounts waitlist              each email on the waitlist, the oldest first, with the day it came
+    bin/accounts invite [<user>]       a link to make one account, good for 14 days, to send by hand: the account
+                                       reads the state of <user>, as a region file names it, or of a user of its own
+    bin/accounts unlist <email>        the email off the waitlist
     bin/accounts link <email> <user>   the account reads and writes the state of <user>, as a region file names it
     bin/accounts password <email>      a new password, read from stdin; every session of the account is over
     bin/accounts delete <email>        the account, its passkeys and its sessions, gone
 
 On the server they run in the container that serves the app: `docker exec -i localhost-serve bin/accounts list`."""
+import os
 import sys
 import time
 from pathlib import Path
@@ -25,6 +30,16 @@ def main(argv):
                                     "FROM accounts ORDER BY created"):
                 print(f"{row['email']}  {row['user']}  {row['keys']} passkey{'' if row['keys'] == 1 else 's'}  "
                       f"{time.strftime('%Y-%m-%d', time.gmtime(row['created']))}")
+        elif command == "waitlist" and not args:
+            for row in accounts.sql("SELECT email, created FROM waitlist ORDER BY created"):
+                print(f"{row['email']}  {time.strftime('%Y-%m-%d', time.gmtime(row['created']))}")
+        elif command == "invite" and len(args) <= 1 and all(arg.strip() for arg in args):
+            site = (os.environ.get("SITE") or "http://localhost:8080").rstrip("/")  # as bin/front has it
+            print(f"{site}/join?invite={accounts.invite(args[0].strip() if args else None)}")
+        elif command == "unlist" and len(args) == 1:
+            if not accounts.sql("DELETE FROM waitlist WHERE email = ? RETURNING email", args[0].strip().lower()):
+                raise auth.Refused(404, f"{args[0]} is not on the waitlist.")
+            print(f"{args[0]} is off the waitlist")
         elif command == "link" and len(args) == 2 and args[1].strip():
             accounts.link(args[0], args[1].strip())
             print(f"{args[0]} now reads and writes the state of {args[1].strip()}")

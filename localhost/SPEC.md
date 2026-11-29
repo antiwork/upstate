@@ -22,11 +22,11 @@ Name: Localhost. Domain: iocaihost.com, which reads as "localhost" when the i's 
 
 | In version 1 | Not in version 1 |
 | --- | --- |
-| Accounts: email and password, passkeys; each sees only its own picks | Mail: address checks, password resets |
+| Accounts by invite: email and password, passkeys; each sees only its own picks | Mail: address checks, password resets, invites by mail |
 | One region, defined as a folder | Open-ended search across the whole web |
 | Regional index of direct-booking stays | Host accounts, listings or onboarding |
 | Three monthly picks with push delivery | Payments, booking or calendar sync |
-| Three screens: Picks, Property, Saved, behind sign-in, and an Account page | Reviews, messaging, maps |
+| Signed out, a welcome page with a waitlist; behind sign-in, three screens (Picks, Property, Saved) and an Account page | Reviews, messaging, maps |
 | Feedback that shapes the next picks | Subscriptions or referral deals |
 | Only houses that are not listed on Airbnb | Fetching or scraping Airbnb pages |
 

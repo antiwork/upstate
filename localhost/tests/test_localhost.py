@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import shutil
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -659,14 +660,20 @@ class Front(unittest.TestCase):
     def accounts(self, *args, given=""):
         return subprocess.run([sys.executable, str(ROOT / "bin" / "accounts"), *args], env=self.env, input=given, capture_output=True, text=True)
 
+    def invite(self, *user):
+        """The token of a new invite, from the link that bin/accounts prints."""
+        made = self.accounts("invite", *user)
+        self.assertRegex(made.stdout, rf"^{self.site}/join\?invite=[\w-]{{32}}\n$")
+        return made.stdout.strip().split("=")[1]
+
     def test_an_account_reads_and_writes_only_its_own_state(self):
         self.assertEqual(self.ask("GET", "/v1/state")[0], 401)
         self.assertEqual(self.ask("GET", "/v1/state", token="wrong")[0], 401)
         self.assertEqual(self.ask("POST", "/v1/account", {"email": "robin@example.com", "password": "short", "app": True})[0], 400)
         self.assertEqual(self.ask("POST", "/v1/account", {"email": "robin", "password": "long enough", "app": True})[0], 400)
-        status, robin, cookie = self.ask("POST", "/v1/account", {"email": " Robin@Example.com", "password": "long enough", "app": True})
+        status, robin, cookie = self.ask("POST", "/v1/account", {"email": " Robin@Example.com", "password": "long enough", "app": True, "invite": self.invite()})
         self.assertEqual((status, robin["email"], robin["passkeys"], cookie), (201, "robin@example.com", [], None))  # the phone gets a token
-        self.assertEqual(self.ask("POST", "/v1/account", {"email": "robin@example.com", "password": "another one", "app": True})[0], 409)
+        self.assertEqual(self.ask("POST", "/v1/account", {"email": "robin@example.com", "password": "another one", "app": True, "invite": self.invite()})[0], 409)
         token = robin["token"]
         self.assertEqual(self.ask("GET", "/v1/state?user=first-guest&session=x", token=token)[0], 404)  # nothing written yet
         user = self.seen[-1][1]["user"]
@@ -676,7 +683,7 @@ class Front(unittest.TestCase):
         self.assertEqual(self.seen[-1][:2], ("PATCH", {"user": user}))
         self.assertEqual(self.ask("PATCH", "/v1/state", b"x", token=token, kind="text/plain")[0], 415)
 
-        status, sam, cookie = self.ask("POST", "/v1/account", {"email": "sam@example.com", "password": "long enough"})
+        status, sam, cookie = self.ask("POST", "/v1/account", {"email": "sam@example.com", "password": "long enough", "invite": self.invite()})
         self.assertEqual((status, "token" in sam), (201, False))  # a browser gets a cookie that its pages cannot read
         self.assertRegex(cookie, r"^__Host-session=[\w-]{40,}; Path=/; Max-Age=\d+; HttpOnly; Secure; SameSite=Lax$")
         jar = cookie.split(";")[0]
@@ -723,7 +730,7 @@ class Front(unittest.TestCase):
 
     def test_a_passkey_is_added_and_then_signs_in(self):
         phone = Authenticator()
-        _, robin, _ = self.ask("POST", "/v1/account", {"email": "robin@example.com", "password": "long enough", "app": True})
+        _, robin, _ = self.ask("POST", "/v1/account", {"email": "robin@example.com", "password": "long enough", "app": True, "invite": self.invite()})
         token = robin["token"]
         self.assertEqual(self.ask("POST", "/v1/passkeys/challenge", {}, token=token)[0], 400)  # not at the site: no passkey there
         self.assertEqual(self.ask("POST", "/v1/passkeys/challenge", {}, origin=self.site)[0], 401)
@@ -751,6 +758,44 @@ class Front(unittest.TestCase):
         _, asked, _ = self.ask("POST", "/v1/session/challenge", {}, origin=self.site)
         self.assertEqual(self.ask("POST", "/v1/session/passkey", {"ticket": asked["ticket"], "credential": phone.get(asked["options"], self.site)},
                                   origin=self.site)[0], 401)  # a passkey taken off the account signs no one in
+
+
+    def test_an_account_takes_an_invite_and_anyone_else_joins_the_waitlist(self):
+        robin = {"email": "robin@example.com", "password": "long enough", "app": True}
+        self.assertEqual(self.ask("POST", "/v1/account", robin)[:2], (403, {"error": "Making an account takes an invite. Join the waitlist."}))
+        self.assertEqual(self.ask("POST", "/v1/account", {**robin, "invite": "made-up"})[:2],
+                         (403, {"error": "This invite is used or out of date. Ask for a new one."}))
+        for email in ("kim@example.com", " Kim@Example.com", "lee@example.com"):  # the same answer, on the list or not
+            self.assertEqual(self.ask("POST", "/v1/waitlist", {"email": email})[:2], (200, {"listed": True}))
+        self.assertEqual(self.ask("POST", "/v1/waitlist", {"email": "kim"})[0], 400)
+        self.assertEqual(self.ask("POST", "/v1/waitlist", b'{"email": "a@example.com"}', kind="text/plain")[0], 415)
+        self.assertEqual(self.ask("POST", "/v1/waitlist", {"email": "a@example.com"}, origin="https://elsewhere.example")[0], 403)
+        self.assertRegex(self.accounts("waitlist").stdout, r"^kim@example\.com  \d{4}-\d\d-\d\d\nlee@example\.com  \d{4}-\d\d-\d\d\n$")
+
+        invite = self.invite("first-guest")  # an invite that names the user of a region
+        status, kim, _ = self.ask("POST", "/v1/account", {"email": "kim@example.com", "password": "long enough", "app": True, "invite": invite})
+        self.assertEqual(status, 201)
+        self.states["first-guest"] = {"at": 5, "display": {"month": "2027-01"}}
+        self.assertEqual(self.ask("GET", "/v1/state", token=kim["token"])[1], {"at": 5, "display": {"month": "2027-01"}})
+        self.assertEqual(self.ask("POST", "/v1/account", {**robin, "invite": invite})[0], 403)  # an invite makes one account
+        self.assertEqual(self.ask("POST", "/v1/waitlist", {"email": "kim@example.com"})[:2], (200, {"listed": True}))
+        self.assertRegex(self.accounts("waitlist").stdout, r"^lee@example\.com  [\d-]+\n$")  # Kim left it, and an account stays off it
+        self.assertEqual(self.accounts("unlist", "Lee@example.com").returncode, 0)
+        self.assertEqual(self.accounts("unlist", "lee@example.com").returncode, 1)
+        self.assertEqual(self.accounts("waitlist").stdout, "")
+
+        late = self.invite()
+        db = sqlite3.connect(self.env["ACCOUNTS"])
+        db.execute("UPDATE invites SET created = created - 14 * 86400 - 1")
+        db.commit()
+        db.close()
+        self.assertEqual(self.ask("POST", "/v1/account", {**robin, "invite": late})[0], 403)  # 14 days, and it is over
+        self.assertEqual(self.ask("POST", "/v1/account", {**robin, "invite": self.invite()})[0], 201)
+        self.assertRegex(self.accounts("list").stdout, r"^kim@example\.com  first-guest  0 passkeys  [\d-]+\nrobin@example\.com  a-[0-9a-f]{12}  ")
+        self.assertEqual(self.accounts("invite", " ").returncode, 2)
+
+        answers = [self.ask("POST", "/v1/waitlist", {"email": f"p{n}@example.com"})[0] for n in range(100)]
+        self.assertEqual((answers[:96], answers[96:]), ([200] * 96, [429] * 4))  # 100 in an hour, these and the four above
 
 
 def frame(headers, payload):

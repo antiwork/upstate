@@ -74,12 +74,13 @@ jobs:
           grep -q "not started: put ANTHROPIC_API_KEY, SEARCH_API_KEY, GOOGLE_PLACES_KEY in" /tmp/first.txt
           sudo sha256sum /etc/localhost/serve.env > /tmp/keys.before
 
-      - name: People sign up, and each account reads and writes only its own state
+      - name: People join the waitlist or sign up with an invite, and each account reads and writes only its own state
         run: |
           set -x
           person="$(sed -n 's/^user:[[:space:]]*//p' home/regions/*/region.md | head -1)"
           code() { curl -sk -o /tmp/body -w '%{http_code}' "$@"; }
           json() { code -H 'Content-Type: application/json' "$@"; }
+          invite() { sudo docker exec localhost-serve bin/accounts invite "$@" | sed -n 's|^https://localhost/join?invite=||p'; }
           for try in $(seq 1 30); do [ "$(code https://localhost/)" = 200 ] && break; sleep 2; done
           test "$(code https://localhost/)" = 200
           grep -qi "<html" /tmp/body
@@ -93,8 +94,20 @@ jobs:
           test "$(code "https://localhost/v1/state?user=$person")" = 401
           test "$(json -X PATCH -d '{"client": {}}' https://localhost/v1/state)" = 401
           test "$(code -H "Authorization: Bearer nope" https://localhost/v1/state)" = 401
-          # A sign-up gets a session, in a cookie that pages cannot read, and an account with no state yet.
-          test "$(json -c /tmp/one -d '{"email": "one@example.com", "password": "the password of one"}' https://localhost/v1/account)" = 201
+          # Anyone joins the waitlist, which answers the same for an email it already has.
+          test "$(json -d '{"email": "one@example.com"}' https://localhost/v1/waitlist)" = 200
+          test "$(json -d '{"email": "One@Example.com"}' https://localhost/v1/waitlist)" = 200
+          test "$(json -d '{"email": "nope"}' https://localhost/v1/waitlist)" = 400
+          test "$(sudo docker exec localhost-serve bin/accounts waitlist | grep -c '^one@example.com  ')" = 1
+          # An account takes an invite, a link that the setup's site prints, which is good once.
+          test "$(json -d '{"email": "one@example.com", "password": "the password of one"}' https://localhost/v1/account)" = 403
+          test "$(json -d '{"email": "one@example.com", "password": "the password of one", "invite": "made-up"}' https://localhost/v1/account)" = 403
+          first="$(invite)"
+          test "${#first}" = 32
+          # A sign-up gets a session, in a cookie that pages cannot read, and an account with no state yet. It is off
+          # the waitlist.
+          test "$(json -c /tmp/one -d '{"email": "one@example.com", "password": "the password of one", "invite": "'"$first"'"}' https://localhost/v1/account)" = 201
+          test -z "$(sudo docker exec localhost-serve bin/accounts waitlist)"
           grep -q '^#HttpOnly_localhost.*__Host-session' /tmp/one
           test "$(code -b /tmp/one https://localhost/v1/account)" = 200
           grep -q '"one@example.com"' /tmp/body
@@ -105,8 +118,9 @@ jobs:
           grep -q '"booked"' /tmp/body
           grep -q ExponentPushToken /tmp/body
           test "$(json -b /tmp/one -X PATCH -d '{"display": {}}' https://localhost/v1/state)" = 400
-          # Another account sees none of it.
-          test "$(json -c /tmp/two -d '{"email": "two@example.com", "password": "the password of two"}' https://localhost/v1/account)" = 201
+          # Another account sees none of it. The first invite is used.
+          test "$(json -d '{"email": "two@example.com", "password": "the password of two", "invite": "'"$first"'"}' https://localhost/v1/account)" = 403
+          test "$(json -c /tmp/two -d '{"email": "two@example.com", "password": "the password of two", "invite": "'"$(invite)"'"}' https://localhost/v1/account)" = 201
           test "$(code -b /tmp/two https://localhost/v1/state)" = 404
           test "$(code -b /tmp/two "https://localhost/v1/state?user=$person")" = 404
           # A page of another site cannot write, nor can a form, and a wrong password is refused.
@@ -129,12 +143,19 @@ jobs:
           test "$(code -b /tmp/two -X DELETE https://localhost/v1/account)" = 200
           test "$(code -b /tmp/two https://localhost/v1/state)" = 401
           test "$(json -d '{"email": "two@example.com", "password": "the password of two"}' https://localhost/v1/session)" = 401
+          # An invite can name the user of a region file, whose state the account then reads. Taken off the waitlist
+          # by hand, an email is gone from it.
+          test "$(json -d '{"email": "three@example.com", "password": "the password of three", "invite": "'"$(invite "$person")"'"}' https://localhost/v1/account)" = 201
+          test "$(json -d '{"email": "four@example.com"}' https://localhost/v1/waitlist)" = 200
+          sudo docker exec localhost-serve bin/accounts unlist four@example.com
+          test -z "$(sudo docker exec localhost-serve bin/accounts waitlist)"
           # The accounts are outside the repository, for the server of the app alone. Linked, an account reads the
           # state of the user a region file names.
           test "$(sudo stat -c %a /var/lib/localhost)" = 700
           test "$(sudo stat -c %a /var/lib/localhost/accounts.sqlite3)" = 600
           sudo docker exec localhost-serve bin/accounts list | tee /tmp/accounts.txt
           grep -q '^one@example.com  a-' /tmp/accounts.txt
+          grep -q "^three@example.com  $person  " /tmp/accounts.txt
           ! grep -q two@example.com /tmp/accounts.txt || exit 1
           sudo docker exec localhost-serve bin/accounts link one@example.com "$person"
           test "$(code -b /tmp/one https://localhost/v1/state)" = 404

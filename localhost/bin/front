@@ -5,7 +5,8 @@ state on to `mote serve`.
     MOTE_KEY=<the key of mote serve> SITE=<the address people open, https://...> bin/front [port]
 
 The app, on the web and on a phone, talks only to this. An account is an email and a password, and in a browser a
-passkey as well (bin/auth.py keeps them). Signed in, an account reads and writes the state of its own user and of no
+passkey as well (bin/auth.py keeps them). Making one takes an invite; anyone else can put an email on the waitlist,
+and is told the same whether it was there or not. Signed in, an account reads and writes the state of its own user and of no
 other (GET and PATCH /v1/state): the user is the account's, never one that a request names, and of the state it gets
 only what the app shows, `display` and `client`. A browser keeps its session in a cookie that the page cannot read; the
 phone app sends its session as a bearer token. A write must be JSON, and from SITE or this host when it says where it
@@ -178,9 +179,14 @@ class Front(BaseHTTPRequestHandler):
             return self.give(status, {**shown, "token": token})
         return self.give(status, shown, cookie=token)
 
-    def join(self):  # POST /v1/account
+    def join(self):  # POST /v1/account, with an invite
         given = self.fields()
-        return self.signed(self.accounts.join(str(given.get("email") or ""), str(given.get("password") or "")), given, 201)
+        made = self.accounts.join(str(given.get("email") or ""), str(given.get("password") or ""), str(given.get("invite") or ""))
+        return self.signed(made, given, 201)
+
+    def wait(self):  # POST /v1/waitlist: the same answer whether the email was on it or not
+        self.accounts.wait(self.fields().get("email") or "")
+        return self.give(200, {"listed": True})
 
     def sign_in(self):  # POST /v1/session
         given = self.fields()
@@ -256,7 +262,8 @@ class Front(BaseHTTPRequestHandler):
 API = {("POST", "/v1/account"): Front.join, ("GET", "/v1/account"): Front.me, ("DELETE", "/v1/account"): Front.leave,
        ("POST", "/v1/session"): Front.sign_in, ("DELETE", "/v1/session"): Front.sign_out,
        ("POST", "/v1/session/challenge"): Front.challenge, ("POST", "/v1/session/passkey"): Front.sign_in_with_passkey,
-       ("POST", "/v1/passkeys/challenge"): Front.key_options, ("POST", "/v1/passkeys"): Front.add_key}
+       ("POST", "/v1/passkeys/challenge"): Front.key_options, ("POST", "/v1/passkeys"): Front.add_key,
+       ("POST", "/v1/waitlist"): Front.wait}
 
 
 def main(argv):

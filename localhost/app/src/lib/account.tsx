@@ -12,8 +12,8 @@ type Accounts = {
   account: Account | null | undefined;
   problem: string; // the server could not be asked, and the app asks again
   signIn: (email: string, password: string) => Promise<void>;
-  /** A new account, signed in but not yet shown: the sign-in screen first offers a passkey, then calls `enter`. */
-  join: (email: string, password: string) => Promise<Account>;
+  /** A new account, made with an invite, signed in but not yet shown: the screen first offers a passkey, then calls `enter`. */
+  join: (email: string, password: string, invite: string) => Promise<Account>;
   enter: (account: Account) => void;
   signInWithPasskey: () => Promise<void>;
   addPasskey: () => Promise<Account>;
@@ -79,7 +79,10 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     [take],
   );
 
-  const join = useCallback((email: string, password: string) => call<Signed>('POST', '/v1/account', { email, password, app }).then(take), [take]);
+  const join = useCallback(
+    (email: string, password: string, invite: string) => call<Signed>('POST', '/v1/account', { email, password, invite, app }).then(take),
+    [take],
+  );
 
   const signInWithPasskey = useCallback(async () => {
     const { ticket, options } = await call<{ ticket: string; options: UseOptions }>('POST', '/v1/session/challenge', {});

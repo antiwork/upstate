@@ -196,12 +196,13 @@ fi
 cat <<DONE
 
 Localhost is on $SITE
-  the site             people sign up there, with an email and a password, and add a passkey
+  the site             signed out, what Localhost is and its waitlist; an account takes an invite, then adds a passkey
+  the waitlist         sudo docker exec localhost-serve bin/accounts waitlist
+  the invites          a link for one account, good for 14 days, to send by hand; the account sees that user's picks:
+                       sudo docker exec localhost-serve bin/accounts invite ${USER_NAME:-<the user of a region file>}
   the agents           $AGENTS
   the model            $MODEL
-  the picks            an account sees the picks of the user it is linked to:
-                       sudo docker exec localhost-serve bin/accounts link <email> ${USER_NAME:-<the user of a region file>}
-  the accounts         sudo docker exec localhost-serve bin/accounts list
+  the accounts         sudo docker exec localhost-serve bin/accounts list, and link <email> <user> to give one other picks
   the phone app        EXPO_PUBLIC_API_URL=$SITE
   what happened        journalctl -u localhost-agents -f, and $REPO/home/logs/runs.jsonl
   crawl now            sudo docker exec -e LOCALHOST_EVENT=crawl localhost-agents home/skills/localhost/crawl.py

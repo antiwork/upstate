@@ -1,12 +1,15 @@
-"""The accounts of the app: an email and a password, passkeys, and the sessions of those signed in. bin/front asks it
-on each request, and bin/accounts is its command line.
+"""The accounts of the app: an email and a password, passkeys, and the sessions of those signed in, with the waitlist
+and the invites. bin/front asks it on each request, and bin/accounts is its command line.
 
-An account reads and writes one state of `mote serve`, the state of its `user`, and no other. Sign-up gives an account
-a user of its own, which no region file names, so no agent works for it; `bin/accounts link` gives it the user that a
-region file names. All of it is one SQLite file outside the repo, which the agents' container does not mount: $ACCOUNTS,
-or ~/.local/share/localhost/accounts.sqlite3. A password is kept as its scrypt hash, a session as the SHA-256 of its
-token, a passkey as its public key. Nothing sends mail, so an address is never checked, and a lost password is set
-again only with `bin/accounts password`. Passkeys need py_webauthn; passwords need only the standard library."""
+An account reads and writes one state of `mote serve`, the state of its `user`, and no other. Making one takes an
+invite, which `bin/accounts invite` makes: a link that makes one account within INVITE_DAYS. Anyone else can put an
+email on the waitlist, and is told the same whether it was there or not. An invite may name a user, as a region file
+names one, and its account reads that user's state; else the account gets a user of its own, which no region file
+names, so no agent works for it, until `bin/accounts link` gives it one. All of it is one SQLite file outside the repo,
+which the agents' container does not mount: $ACCOUNTS, or ~/.local/share/localhost/accounts.sqlite3. A password is kept
+as its scrypt hash, a session and an invite as the SHA-256 of their token, a passkey as its public key. Nothing sends
+mail, so an address is never checked, an invite goes out by hand, and a lost password is set again only with
+`bin/accounts password`. Passkeys need py_webauthn; passwords need only the standard library."""
 import base64
 import hashlib
 import hmac
@@ -25,6 +28,8 @@ SCRYPT = (2**14, 8, 5)  # n, r and p, as Django has them: 16 MB and about a tent
 HASHING = threading.BoundedSemaphore(4)  # hashes at one time
 TRIES, LOCKED = 5, 15 * 60  # wrong passwords for one email in LOCKED seconds, after which it waits LOCKED seconds
 JOINS, ALL = 20, 1000  # new accounts in an hour, and accounts in all
+WAITS, LISTED = 100, 10_000  # emails put on the waitlist in an hour, and emails on it in all
+INVITE_DAYS = 14  # an invite not used in this many days is over
 DAYS = 90  # a session not used for this many days is over
 NAME = "Localhost"  # what the phone shows when it makes a passkey
 SCHEMA = """
@@ -34,6 +39,8 @@ CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, account INTEGER NOT
     created REAL NOT NULL, seen REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS passkeys (id TEXT PRIMARY KEY, account INTEGER NOT NULL REFERENCES accounts ON DELETE CASCADE,
     key BLOB NOT NULL, signs INTEGER NOT NULL, created REAL NOT NULL, used REAL);
+CREATE TABLE IF NOT EXISTS invites (token TEXT PRIMARY KEY, user TEXT, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS waitlist (email TEXT PRIMARY KEY, created REAL NOT NULL);
 """
 
 
@@ -56,6 +63,14 @@ def data(written):
 
 def digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+def address(email):
+    """The email as it is kept, in lower case, or Refused."""
+    email = str(email).strip().lower()
+    if len(email) > 254 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        raise Refused(400, "That is not an email address.")
+    return email
 
 
 def hashed(password, salt=None, cost=SCRYPT):
@@ -99,7 +114,7 @@ class Accounts:
             self.db.executescript(SCHEMA)
         site = urllib.parse.urlsplit(site)
         self.origin, self.rp = f"{site.scheme}://{site.netloc}", site.hostname
-        self.fails, self.joins, self.tickets, self.stand_in = {}, [], {}, None
+        self.fails, self.joins, self.waits, self.tickets, self.stand_in = {}, [], [], {}, None
 
     def sql(self, query, *args):
         with self.lock:
@@ -109,13 +124,13 @@ class Accounts:
         found = self.sql("SELECT * FROM accounts WHERE email = ?", str(email).strip().lower())
         return found[0] if found else None
 
-    def join(self, email, password):
-        """A new account, with a user of its own."""
-        email = str(email).strip().lower()
-        if len(email) > 254 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
-            raise Refused(400, "That is not an email address.")
+    def join(self, email, password, invite=""):
+        """A new account, made with an invite, which it uses up: the account reads the state of the user that the
+        invite names, or of a user of its own. Its email leaves the waitlist."""
+        email = address(email)
         if not 8 <= len(password) <= 1024:
             raise Refused(400, "A password has 8 characters or more.")
+        self.invited(invite)
         now = time.time()
         with self.lock:
             self.joins = [at for at in self.joins if now - at < 3600]
@@ -124,12 +139,52 @@ class Accounts:
             if self.find(email):
                 raise Refused(409, "An account has this email. Sign in.")
             self.joins.append(now)
-        try:
-            self.sql("INSERT INTO accounts (email, password, user, handle, created) VALUES (?, ?, ?, ?, ?)",
-                     email, hashed(password), "a-" + secrets.token_hex(6), text(secrets.token_bytes(16)), now)
-        except sqlite3.IntegrityError:
-            raise Refused(409, "An account has this email. Sign in.") from None
+        kept = hashed(password)
+        with self.lock:  # the invite is used once, by one account, even when two people send it at the same moment
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                found = self.invited(invite)
+                self.db.execute("INSERT INTO accounts (email, password, user, handle, created) VALUES (?, ?, ?, ?, ?)",
+                                (email, kept, found["user"] or "a-" + secrets.token_hex(6), text(secrets.token_bytes(16)), now))
+                self.db.execute("DELETE FROM invites WHERE token = ?", (found["token"],))
+                self.db.execute("DELETE FROM waitlist WHERE email = ?", (email,))
+            except BaseException as e:
+                if self.db.in_transaction:  # SQLite ends it itself after some errors
+                    self.db.execute("ROLLBACK")
+                if isinstance(e, sqlite3.IntegrityError):
+                    raise Refused(409, "An account has this email. Sign in.") from None
+                raise
+            self.db.execute("COMMIT")
         return self.find(email)
+
+    def invite(self, user=None):
+        """A new invite: its token, which only the link has. It makes one account within INVITE_DAYS, which reads the
+        state of `user` when it names one."""
+        token, now = secrets.token_urlsafe(24), time.time()
+        self.sql("DELETE FROM invites WHERE created < ?", now - INVITE_DAYS * 86400)
+        self.sql("INSERT INTO invites VALUES (?, ?, ?)", digest(token), user or None, now)
+        return token
+
+    def invited(self, invite):
+        """The invite of this token, while it is good."""
+        if not invite:
+            raise Refused(403, "Making an account takes an invite. Join the waitlist.")
+        found = self.sql("SELECT * FROM invites WHERE token = ? AND created > ?", digest(str(invite)), time.time() - INVITE_DAYS * 86400)
+        if not found:
+            raise Refused(403, "This invite is used or out of date. Ask for a new one.")
+        return found[0]
+
+    def wait(self, email):
+        """The email on the waitlist, unless an account has it. The answer is the same whether it was on the list, or
+        an account has it, or neither, so it tells no one who waits or who has an account."""
+        email, now = address(email), time.time()
+        with self.lock:
+            self.waits = [at for at in self.waits if now - at < 3600]
+            if len(self.waits) >= WAITS or self.sql("SELECT count(*) FROM waitlist")[0][0] >= LISTED:
+                raise Refused(429, "The waitlist is full for now. Try again later.")
+            self.waits.append(now)
+            self.sql("INSERT OR IGNORE INTO waitlist SELECT ?, ? WHERE NOT EXISTS (SELECT 1 FROM accounts WHERE email = ?)",
+                     email, now, email)
 
     def check(self, email, password):
         """The account of this email and password. Five wrong ones in 15 minutes, and the email waits 15 minutes."""

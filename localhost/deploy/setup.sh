@@ -54,14 +54,13 @@ systemctl enable --now docker >/dev/null 2>&1 || true
 echo "2/6 keys"
 install -d -m 700 /etc/localhost
 [ -s /etc/localhost/serve.env ] || printf 'APP_KEY=%s\nMOTE_KEY=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" > /etc/localhost/serve.env
-[ -s /etc/localhost/site-password ] || openssl rand -hex 8 > /etc/localhost/site-password
+rm -f /etc/localhost/site-password  # from when the site asked for a password: anyone may read it now
 [ -s /etc/localhost/agents.env ] || printf 'LOCALHOST_COST_CAP=2.00\n' > /etc/localhost/agents.env
 sed -i '/^TZ=/d' /etc/localhost/agents.env
 printf 'TZ=%s\n' "$ZONE" >> /etc/localhost/agents.env
 [ -e sandbox/.env ] || printf 'ANTHROPIC_API_KEY=\nSEARCH_API_KEY=\nGOOGLE_PLACES_KEY=\nBEDROCK_REGION=\n' > sandbox/.env
 chown root:root sandbox/.env
-chmod 600 sandbox/.env /etc/localhost/serve.env /etc/localhost/site-password /etc/localhost/agents.env
-APP_KEY="$(sed -n 's/^APP_KEY=//p' /etc/localhost/serve.env)"
+chmod 600 sandbox/.env /etc/localhost/serve.env /etc/localhost/agents.env
 # The user whose picks the app shows is the one the region file names. Nothing here names a person.
 USER_NAME="$(sed -n 's/^user:[[:space:]]*//p' home/regions/*/region.md | head -1)"
 [ -n "$USER_NAME" ] || { echo "no region file names a user" >&2; exit 1; }
@@ -70,8 +69,9 @@ echo "3/6 the image of the agents"
 docker build -q -t localhost-agents sandbox >/dev/null
 
 echo "4/6 the web build"
+# It has no app key: anyone may load it, and it only reads. The key is for the phone app, which writes.
 docker run --rm --user "$OWNER" -e HOME=/tmp -e CI=1 -e EXPO_NO_TELEMETRY=1 \
-  -e EXPO_PUBLIC_API_URL= -e EXPO_PUBLIC_APP_KEY="$APP_KEY" -e EXPO_PUBLIC_USER="$USER_NAME" \
+  -e EXPO_PUBLIC_API_URL= -e EXPO_PUBLIC_APP_KEY= -e EXPO_PUBLIC_USER="$USER_NAME" \
   -v "$REPO/app":/app -w /app node:22-slim \
   sh -c 'npm ci --silent --no-audit --no-fund && npx expo export --platform web >/dev/null'
 install -d -o "${OWNER%%:*}" -g "${OWNER##*:}" home/sessions home/logs
@@ -150,18 +150,11 @@ else
 fi
 
 echo "6/6 HTTPS"
-# The web build holds the app key, and the picks say where a person will be on which weekend. So the site asks for
-# a password before it gives the build to a browser. The phone app does not pass here: it talks to /v1/state only.
-HASH="$(caddy hash-password --plaintext "$(cat /etc/localhost/site-password)")"
-AUTH=basic_auth
-if caddy version | grep -Eq '^v?2\.[0-7]\.'; then AUTH=basicauth; fi
+# Anyone may read the site, with no password: bin/front gives a reader without the app key the picks and what was
+# chosen, and nothing of what the agent does. Every write needs the key, which only the phone app has.
 cat > /etc/caddy/Caddyfile <<CADDY
 $DOMAIN {
 	encode gzip
-	@site not path /v1/*
-	$AUTH @site {
-		$USER_NAME $HASH
-	}
 	reverse_proxy 127.0.0.1:8080
 }
 CADDY
@@ -194,7 +187,7 @@ fi
 cat <<DONE
 
 Localhost is on https://$DOMAIN
-  the site asks for    user $USER_NAME, password $(cat /etc/localhost/site-password)
+  the site             anyone may read it; writes need the app key
   the agents           $AGENTS
   the model            $MODEL
   the phone app        EXPO_PUBLIC_API_URL=https://$DOMAIN  EXPO_PUBLIC_USER=$USER_NAME

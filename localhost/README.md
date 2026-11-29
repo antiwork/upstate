@@ -71,7 +71,7 @@ git clone https://github.com/antiwork/upstate && cd upstate/localhost
 sudo deploy/setup.sh <domain> America/New_York
 ```
 
-The time zone is the one of the calendar: the picks are made on the 1st at 09:00 in it. The first run stops before starting the agents and tells you which keys to put in `sandbox/.env`. Fill them in and run the same command again. It ends by printing the address, the password of the site and what the phone app needs.
+The time zone is the one of the calendar: the picks are made on the 1st at 09:00 in it. The first run stops before starting the agents and tells you which keys to put in `sandbox/.env`. Fill them in and run the same command again. It ends by printing the address and what the phone app needs.
 
 **Claude on Amazon Bedrock.** To use the server's role in place of an Anthropic key, leave `ANTHROPIC_API_KEY` empty and add `BEDROCK_REGION=us-east-2` to `sandbox/.env`, or another region where the account has Claude. The setup then runs [`deploy/model-relay`](deploy/model-relay) on the host as `localhost-model`. It takes mote's calls on Docker's bridge, with a token of its own, and signs them with the role, which the stack allows to call Claude and nothing else on Bedrock. The agents hold that token, never an AWS key.
 
@@ -83,13 +83,13 @@ npx wrangler deploy
 printf https://203-0-113-7.sslip.io | npx wrangler secret put ORIGIN
 ```
 
-`wrangler.toml` is set for iocaihost.com. The deploy gives the domain the Worker's DNS record, so the domain must have no record of its own first: Cloudflare replaces one only for a login that may edit DNS, which wrangler's login may not. The Worker passes each request on, so Caddy still asks for the password, and it caches nothing, since the web build holds the app key.
+`wrangler.toml` is set for iocaihost.com. The deploy gives the domain the Worker's DNS record, so the domain must have no record of its own first: Cloudflare replaces one only for a login that may edit DNS, which wrangler's login may not. The Worker passes each request on and caches nothing, since what the phone app reads with its key is more than anyone else may see.
 
 **3. Later.** To update, `git pull` and run the setup again; it keeps every key. `/etc/localhost/agents.env` has `LOCALHOST_COST_CAP`, the most one tick may spend in dollars (2.00 to start). `bin/tick` refuses to run without it and stops the run when it is passed; the prices it counts with are in `bin/prices.json`.
 
 What the setup does about access:
 
-- **The site asks for a password.** The web build holds the app key, and the picks say where a person will be on which weekend, so Caddy asks for a user and password before it gives the build to a browser. The phone app is not asked: it talks to `/v1/state` only, with the app key.
+- **Anyone may read the site, and only the phone app writes.** The web build has no key: it shows the picks and what was chosen, with nothing to tap. A reader without the key gets that much of the state, and nothing of what the agent does nor the phone's push token. Every write needs the app key, which only the phone app has. A booking shows too, and the picks say where a person will be on which weekend.
 - **The app's server cannot change the product.** Its container gets the repository read-only and can write only `home/sessions`, where the state is. It holds no key of the crawl.
 - **The agents cannot reach the server's AWS role.** The instance metadata service answers one hop only, which a container is not. With Bedrock, the relay on the host uses the role for them, for Claude only.
 
@@ -104,7 +104,7 @@ printf 'ANTHROPIC_API_KEY=...\nSEARCH_API_KEY=...\nGOOGLE_PLACES_KEY=...\n' > sa
 LOCALHOST_COST_CAP=2.00 sandbox/run                  # the agents, one tick a minute
 
 pip install "git+https://github.com/slavingia/mote"
-cd app && cp .env.example .env                       # set EXPO_PUBLIC_APP_KEY and EXPO_PUBLIC_USER
+cd app && cp .env.example .env                       # set EXPO_PUBLIC_USER, and EXPO_PUBLIC_APP_KEY to write
 npm install && npm run build && cd ..
 APP_KEY=<the same app key> MOTE_KEY=<16 characters or more> sandbox/serve 8080
 ```
@@ -122,7 +122,7 @@ npx eas-cli build --profile preview --platform ios
 
 Before the first build:
 
-- **The three settings of the app.** `EXPO_PUBLIC_API_URL` (the address of the site), `EXPO_PUBLIC_USER` and `EXPO_PUBLIC_APP_KEY` (both printed by the setup) go in as EAS environment variables for the `preview` and `production` environments. They are compiled into the app.
+- **The three settings of the app.** `EXPO_PUBLIC_API_URL` (the address of the site), `EXPO_PUBLIC_USER` and `EXPO_PUBLIC_APP_KEY` (both printed by the setup) go in as EAS environment variables for the `preview` and `production` environments. They are compiled into the app. Without the key it only reads, as the site does.
 - **Android push** needs a Firebase project: its `google-services.json` in `app/`, named by `android.googleServicesFile` in `app.json`, and its service account key uploaded to EAS. iOS push needs nothing more: EAS makes the key.
 - **The identifiers.** `com.iocaihost.localhost` in `app.json` is a guess. Change it before the first store build; it cannot change after.
 

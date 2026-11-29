@@ -1,7 +1,7 @@
 // The domain in front of the server. Cloudflare holds the domain, and this Worker passes each request on to ORIGIN,
 // the server's own HTTPS name, which is a secret of the Worker so that the server's address stays out of the DNS.
-// Caddy asks for the site's password there. Nothing is cached: the web build holds the app key, so no copy of it may
-// be given out past that password. Plain HTTP goes to HTTPS first, so the password never travels in the clear.
+// Nothing is cached: what /v1/state gives the phone app, which has the app key, holds more than a reader without it
+// may see, so no copy of it may go to anyone else. Plain HTTP goes to HTTPS first, so the key never travels in the clear.
 
 export default {
   async fetch(request, env) {

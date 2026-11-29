@@ -72,34 +72,43 @@ jobs:
         run: |
           sudo deploy/setup.sh localhost America/New_York | tee /tmp/first.txt
           grep -q "not started: put ANTHROPIC_API_KEY, SEARCH_API_KEY, GOOGLE_PLACES_KEY in" /tmp/first.txt
-          sudo sha256sum /etc/localhost/serve.env /etc/localhost/site-password > /tmp/keys.before
+          sudo sha256sum /etc/localhost/serve.env > /tmp/keys.before
 
-      - name: The site asks for its password, and the app's server answers only for the state
+      - name: Anyone reads the site and the picks, and only the app key writes
         run: |
           set -x
           person="$(sed -n 's/^user:[[:space:]]*//p' home/regions/*/region.md | head -1)"
-          password="$(sudo cat /etc/localhost/site-password)"
           app_key="$(sudo sed -n 's/^APP_KEY=//p' /etc/localhost/serve.env)"
           code() { curl -sk -o /tmp/body -w '%{http_code}' "$@"; }
-          for try in $(seq 1 30); do [ "$(code https://localhost/)" = 401 ] && break; sleep 2; done
-          test "$(code https://localhost/)" = 401
-          test "$(code -u "$person:wrong" https://localhost/)" = 401
-          test "$(code -u "$person:$password" https://localhost/)" = 200
+          for try in $(seq 1 30); do [ "$(code https://localhost/)" = 200 ] && break; sleep 2; done
+          test "$(code https://localhost/)" = 200
           grep -qi "<html" /tmp/body
-          test "$(code -u "$person:$password" https://localhost/saved)" = 200
+          test "$(code https://localhost/saved)" = 200
           test "$(code http://localhost/ )" = 308
-          # The phone app is not asked for the password: it has the app key, and may read and write the state only.
+          test ! -e /etc/localhost/site-password
+          # Without a key, the state may be read and not written. A wrong key is refused, not taken for a reader.
+          test "$(code "https://localhost/v1/state?user=$person")" = 404
+          test "$(code -X PATCH -d '{"client": {}}' "https://localhost/v1/state?user=$person")" = 401
+          test "$(code -X PATCH -H "Authorization: Bearer nope" -d '{"client": {}}' "https://localhost/v1/state?user=$person")" = 401
           test "$(code -H "Authorization: Bearer nope" "https://localhost/v1/state?user=$person")" = 401
+          # The phone app writes with the app key, and reads the state whole.
           test "$(code -H "Authorization: Bearer $app_key" "https://localhost/v1/state?user=$person")" = 404
-          test "$(code -X PATCH -H "Authorization: Bearer $app_key" -d '{"client": {"push_token": "ExponentPushToken[ci]"}}' "https://localhost/v1/state?user=$person")" = 200
+          test "$(code -X PATCH -H "Authorization: Bearer $app_key" -d '{"client": {"push_token": "ExponentPushToken[ci]", "responses": {"a-house": {"response": "booked", "at": 1}}}}' "https://localhost/v1/state?user=$person")" = 200
           test "$(code -H "Authorization: Bearer $app_key" "https://localhost/v1/state?user=$person")" = 200
           grep -q "ExponentPushToken" /tmp/body
+          # A reader sees what was chosen and not the push token; readers share one read a second.
+          sleep 1.2
+          test "$(code "https://localhost/v1/state?user=$person")" = 200
+          grep -q '"booked"' /tmp/body
+          ! grep -q "ExponentPushToken" /tmp/body || exit 1
           test "$(code -X PATCH -H "Authorization: Bearer $app_key" -d '{"display": {}}' "https://localhost/v1/state?user=$person")" = 400
           case "$(code -X POST -H "Authorization: Bearer $app_key" -d '{"messages": [{"role": "user", "content": "hi"}]}' https://localhost/v1/chat/completions)" in 404|405|501) ;; *) exit 1 ;; esac
-          # The web build was made with the app key and the user of the region file.
-          grep -rq "$app_key" app/dist/_expo
+          case "$(code -X POST -d '{"messages": [{"role": "user", "content": "hi"}]}' https://localhost/v1/chat/completions)" in 404|405|501) ;; *) exit 1 ;; esac
+          # The web build has the user of the region file and no app key.
+          grep -rqF "$person" app/dist/_expo
+          ! grep -rqF "$app_key" app/dist || exit 1
           # The app's server cannot write outside the sessions, holds no key of the crawl, and is not root.
-          ! sudo docker exec localhost-serve touch /repo/home/BODY.md
+          ! sudo docker exec localhost-serve touch /repo/home/BODY.md || exit 1
           test "$(sudo docker exec localhost-serve env | grep -c 'SEARCH_API_KEY\|GOOGLE_PLACES_KEY\|ANTHROPIC_API_KEY')" = 0
           test "$(sudo docker exec localhost-serve id -u)" != 0
 
@@ -108,7 +117,7 @@ jobs:
           printf 'ANTHROPIC_API_KEY=not-a-real-key\nSEARCH_API_KEY=not-a-real-key\nGOOGLE_PLACES_KEY=not-a-real-key\n' | sudo tee sandbox/.env >/dev/null
           sudo deploy/setup.sh localhost America/New_York | tee /tmp/second.txt
           grep -q "running: one tick a minute" /tmp/second.txt
-          sudo sha256sum /etc/localhost/serve.env /etc/localhost/site-password | diff - /tmp/keys.before
+          sudo sha256sum /etc/localhost/serve.env | diff - /tmp/keys.before
 
       - name: The agents run in their sandbox
         run: |
@@ -122,7 +131,7 @@ jobs:
           # Airbnb cannot be reached from inside, and the keys of the app's server are not there.
           test "$(sudo docker exec localhost-agents python3 -c 'import socket; print(socket.gethostbyname("www.airbnb.com"))')" = 0.0.0.0
           test "$(sudo docker exec localhost-agents env | grep -c 'MOTE_KEY\|APP_KEY')" = 0
-          ! sudo docker exec localhost-agents cat sandbox/.env
+          ! sudo docker exec localhost-agents cat sandbox/.env || exit 1
           # One tick under the cost cap, and the server for other agents.
           sudo docker exec localhost-agents bin/tick
           printf '%s\n' '{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}' | sudo docker exec -i localhost-agents bin/mcp | grep -q request_booking
@@ -136,7 +145,7 @@ jobs:
           sudo deploy/setup.sh localhost America/New_York | tee /tmp/third.txt
           grep -q "running: one tick a minute" /tmp/third.txt
           grep -q "Claude on Amazon Bedrock in us-east-2" /tmp/third.txt
-          sudo sha256sum /etc/localhost/serve.env /etc/localhost/site-password | diff - /tmp/keys.before
+          sudo sha256sum /etc/localhost/serve.env | diff - /tmp/keys.before
           systemctl is-active localhost-model
           for try in $(seq 1 30); do sudo docker exec localhost-agents true 2>/dev/null && break; sleep 2; done
           # The agents get the relay's token and address, after the empty key of sandbox/.env, and no AWS credentials.

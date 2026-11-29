@@ -5,6 +5,7 @@ import { router } from 'expo-router';
 import { useEffect } from 'react';
 import { Platform } from 'react-native';
 
+import { canWrite } from './state';
 import { useStore } from './store';
 
 if (Platform.OS !== 'web') {
@@ -31,7 +32,7 @@ export function usePush() {
   const { loaded, state, setPushToken } = useStore();
   const known = state.client?.push_token;
   useEffect(() => {
-    if (!loaded) return;
+    if (!loaded || !canWrite) return; // a copy that reads only could not save the token
     pushToken().then(
       (token) => token && token !== known && setPushToken(token),
       () => {}, // no token is no push, and the app works without it

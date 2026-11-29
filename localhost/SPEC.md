@@ -67,7 +67,7 @@ Less is more. The agent sends up to three picks, and fewer when fewer clear the 
 - **App:** Expo with Expo Router, one codebase for iOS, Android and the web build at iocaihost.com.
 - **Agent harness:** slavingia/mote, with one home for the whole product. Each agent is a calendar event started by cron.
 - **Storage:** plain files in the mote home, under git. No database and no embeddings; search is mote recall.
-- **Structured output:** mote's state. Picks are the display, one key per property. Feedback is the client part, which starts no turn and costs no tokens. The app reads and writes both through mote serve; a backend goes in front at the second user, because mote serve has one key.
+- **Structured output:** mote's state. Picks are the display, one key per property. Feedback is the client part, which starts no turn and costs no tokens. The app reads and writes both through mote serve; a backend goes in front at the second user, because mote serve has one key. Anyone may read the picks and what was chosen; only the phone app, with the app key, writes.
 - **Models:** Claude. A small, fast model for extraction, which is most of the volume, and a stronger one for picks, where taste is the product.
 - **External services:** a web search API, Google Places, Expo push notifications.
 - **Sandbox:** the crawl runs in a container that holds only the search and Places keys, because mote runs every command and crawled pages can carry instructions.

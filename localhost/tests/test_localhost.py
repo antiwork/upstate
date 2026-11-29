@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -558,15 +559,17 @@ class Runner(unittest.TestCase):
 
 
 class Front(unittest.TestCase):
-    def test_only_the_state_passes_and_only_with_the_app_key(self):
-        seen = []
+    def test_anyone_reads_what_the_app_shows_and_only_the_app_key_writes(self):
+        seen, now = [], {"at": 1}
+        whole = {"display": {"month": "2027-01", "picks": {}}, "client": {"push_token": "ExponentPushToken[x]", "responses": {"a": {"response": "booked"}}},
+                 "tool_calls": {"1": {"title": "cat secrets"}}, "thought": {"text": "hm"}, "plan": "p", "messages": {}}
 
         class Mote(BaseHTTPRequestHandler):
             def do_GET(self):
                 seen.append((self.command, self.path, self.headers.get("Authorization")))
                 self.send_response(200)
                 self.end_headers()
-                self.wfile.write(b'{"at": 1}')
+                self.wfile.write(json.dumps({**whole, **now}).encode())
             do_PATCH = do_POST = do_GET
 
             def log_message(self, *a):
@@ -588,20 +591,41 @@ class Front(unittest.TestCase):
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
         def ask(method, path, key="a" * 16, body=None):
-            request = urllib.request.Request(f"http://127.0.0.1:{port}{path}", body, {"Authorization": f"Bearer {key}"}, method=method)
+            request = urllib.request.Request(f"http://127.0.0.1:{port}{path}", body, {"Authorization": f"Bearer {key}"} if key else {}, method=method)
             try:
                 with opener.open(request, timeout=10) as r:
                     return r.status, r.read()
             except urllib.error.HTTPError as e:
                 return e.code, e.read()
-        self.assertEqual(ask("GET", "/v1/state?user=robin"), (200, b'{"at": 1}'))
+        status, body = ask("GET", "/v1/state?user=robin")
+        self.assertEqual((status, json.loads(body)), (200, {**whole, "at": 1}))  # the phone app, with the key, gets it whole
+        status, body = ask("GET", "/v1/state?user=robin&session=other", key=None)
+        self.assertEqual((status, json.loads(body)), (200, {"at": 1, "display": whole["display"], "client": {"responses": whole["client"]["responses"]}}))
+        self.assertEqual(ask("GET", "/v1/state?user=robin", key="wrong")[0], 401)  # a wrong key is an error, not a reader
         self.assertEqual(ask("PATCH", "/v1/state?user=robin", body=b'{"client": {}}')[0], 200)
-        self.assertEqual(ask("GET", "/v1/state?user=robin", key="wrong")[0], 401)
-        self.assertEqual(ask("GET", "/property/some-house"), (200, b"<html>the app</html>"))  # a route of the app is the app
+        self.assertEqual(ask("PATCH", "/v1/state?user=robin", key=None, body=b'{"client": {}}')[0], 401)
+        self.assertEqual(ask("PATCH", "/v1/state?user=robin", key="wrong", body=b'{"client": {}}')[0], 401)
+        self.assertEqual(ask("GET", "/v1/state?session=other", key=None)[0], 404)
+        self.assertEqual(ask("GET", "/v1/state?user=robin&at=x", key=None)[0], 400)
+        for _ in range(5):
+            self.assertEqual(ask("GET", "/v1/state?user=robin&wait=nan", key=None)[0], 200)
+        self.assertLessEqual(len([s for s in seen if s[0] == "GET"]), 4)  # the first, and readers without the key share one read a second
+        self.assertTrue(all(a == "Bearer " + "m" * 16 for c, p, a in seen) and not any("session" in p for c, p, a in seen))
+
+        started = time.monotonic()  # a reader who has the newest state waits for the next one
+        threading.Timer(1.5, lambda: now.update(at=2)).start()
+        status, body = ask("GET", "/v1/state?user=robin&at=1&wait=8", key=None)
+        self.assertEqual((status, json.loads(body)["at"]), (200, 2))
+        self.assertTrue(1.4 < time.monotonic() - started < 4.5)
+        started = time.monotonic()
+        self.assertEqual(ask("GET", "/v1/state?user=robin&at=2&wait=1", key=None)[0], 200)  # or until the time is up
+        self.assertTrue(0.9 < time.monotonic() - started < 3.5)
+
+        self.assertEqual(ask("GET", "/property/some-house", key=None), (200, b"<html>the app</html>"))  # a route of the app is the app
         self.assertIn(ask("POST", "/v1/chat/completions", body=b"{}")[0], (404, 405, 501))  # a prompt never passes
         self.assertEqual(ask("PATCH", "/v1/chat/completions", body=b"{}")[0], 404)
         self.assertNotIn(b"python", ask("GET", "/../bin/front")[1])  # nothing outside the web build is served
-        self.assertEqual([(c, p, a) for c, p, a in seen], [("GET", "/v1/state?user=robin", "Bearer " + "m" * 16), ("PATCH", "/v1/state?user=robin", "Bearer " + "m" * 16)])
+        self.assertNotIn("POST", [c for c, p, a in seen])
 
 
 def frame(headers, payload):

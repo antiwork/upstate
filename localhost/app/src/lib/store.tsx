@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState } from 'react-native';
 
-import { configured, readState, writeClient, type Pick, type Response, type State } from './state';
+import { canWrite, configured, readState, writeClient, type Pick, type Response, type State } from './state';
 
 type Store = {
   state: State;
@@ -27,7 +27,7 @@ const now = () => Math.round(Date.now() / 10) / 100;
 export function StoreProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<State>({});
   const [loaded, setLoaded] = useState(false);
-  const [problem, setProblem] = useState(configured ? '' : 'Set EXPO_PUBLIC_APP_KEY and EXPO_PUBLIC_USER, then build again.');
+  const [problem, setProblem] = useState(configured ? '' : 'Set EXPO_PUBLIC_USER, then build again.');
   const at = useRef<number | undefined>(undefined);
 
   const take = useCallback((next: State) => {
@@ -73,6 +73,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const write = useCallback(
     (patch: Parameters<typeof writeClient>[0], shown: (old: State) => State) => {
+      if (!canWrite) return; // the web build reads only: it shows nothing to tap
       setState(shown); // what was tapped shows at once
       writeClient(patch).then(take, (e) => setProblem(e instanceof Error ? e.message : 'Could not save.'));
     },
@@ -104,7 +105,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const setPushToken = useCallback(
     (token: string) => {
-      if (configured) writeClient({ push_token: token }).then(take, () => {});
+      if (configured && canWrite) writeClient({ push_token: token }).then(take, () => {});
     },
     [take],
   );

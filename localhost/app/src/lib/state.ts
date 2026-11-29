@@ -37,10 +37,12 @@ const API = (process.env.EXPO_PUBLIC_API_URL ?? '').replace(/\/$/, '');
 const KEY = process.env.EXPO_PUBLIC_APP_KEY ?? '';
 const USER = process.env.EXPO_PUBLIC_USER ?? '';
 
-export const configured = Boolean(KEY && USER);
+export const configured = Boolean(USER);
+/** Only the phone app has the key. Without it the app reads, as anyone may: the picks, and what was chosen. */
+export const canWrite = Boolean(KEY);
 
 const url = (query = '') => `${API}/v1/state?user=${encodeURIComponent(USER)}${query}`;
-const headers = { Authorization: `Bearer ${KEY}`, 'Content-Type': 'application/json' };
+const headers: Record<string, string> = KEY ? { Authorization: `Bearer ${KEY}` } : {};
 
 /** The state, whole. With `at`, the answer comes when the state is another one, or after `wait` seconds. */
 export async function readState(at?: number, wait = 0, signal?: AbortSignal): Promise<State> {
@@ -52,7 +54,8 @@ export async function readState(at?: number, wait = 0, signal?: AbortSignal): Pr
 
 /** Write the app's part of the state: a merge patch of `client`. The answer is the new state. */
 export async function writeClient(patch: Patch<Client>): Promise<State> {
-  const answer = await fetch(url(), { method: 'PATCH', headers, body: JSON.stringify({ client: patch }) });
+  if (!canWrite) throw new Error('This copy of the app only reads.');
+  const answer = await fetch(url(), { method: 'PATCH', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ client: patch }) });
   if (!answer.ok) throw new Error(`The agent answered ${answer.status}.`);
   return answer.json();
 }

@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
 """The front of the app: one small server that serves the web build and passes the state on to `mote serve`.
 
-    APP_KEY=<what the app sends> MOTE_KEY=<the key of mote serve> bin/front [port]
+    APP_KEY=<what the phone app sends> MOTE_KEY=<the key of mote serve> bin/front [port]
 
-The app, on the web and on a phone, talks only to this. It may read the state and write its own part of it
-(GET and PATCH /v1/state), and nothing else: a prompt to the agent (/v1/chat/completions) is never passed on,
-because the key in an app can be read by whoever has the app, and mote runs every command. The app sends APP_KEY;
-the key of mote stays here. Standard library only."""
+The app, on the web and on a phone, talks only to this. Anyone may read, without a key, what the app shows: the picks,
+and of the app's part of the state what was chosen and said (GET /v1/state). The rest of the state, what the agent does
+and the phone's push token, and every write of the app's part (PATCH /v1/state) need APP_KEY, which only the phone app
+holds: the web build has none, and reads only. A prompt to the agent (/v1/chat/completions) is never passed on, because
+the key in an app can be read by whoever has the app, and mote runs every command. The key of mote stays here.
+Standard library only."""
 import hmac
+import json
 import os
 import sys
+import threading
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -22,33 +28,91 @@ TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": 
          ".woff2": "font/woff2", ".map": "application/json", ".webmanifest": "application/manifest+json"}
 
 
+SHOWN = ("responses", "verdicts")  # what a reader without the key sees of the app's part: not the push token
+READERS = threading.BoundedSemaphore(100)  # readers without the key at one time; one more is told to come back later
+SHARED, SHARING = {}, threading.Lock()  # the newest state of each user as those readers see it, a second old at most
+
+
+def mote(method, path, body=None):
+    """(status, body) of `mote serve`, asked with its key."""
+    request = urllib.request.Request(MOTE + path, body, {"Authorization": f"Bearer {os.environ['MOTE_KEY']}", "Content-Type": "application/json"},
+                                     method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=70) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+    except OSError:
+        return 502, b'{"error": "the agent is not reachable"}'
+
+
+def public(user):
+    """(status, body, at) of the state of `user` as a reader without the key sees it: `display`, which has the picks,
+    and of `client` only SHOWN. Mote is asked at most once a second for each user, however many read."""
+    with SHARING:
+        now = time.monotonic()
+        for name in [name for name, kept in SHARED.items() if now - kept[0] >= 1]:
+            del SHARED[name]
+        if user not in SHARED:
+            status, body = mote("GET", "/v1/state?" + urllib.parse.urlencode({"user": user}))
+            whole = {}
+            if status == 200:
+                try:
+                    whole = json.loads(body)
+                    client = {k: v for k, v in (whole.get("client") or {}).items() if k in SHOWN}
+                    body = json.dumps({k: v for k, v in {"at": whole.get("at"), "display": whole.get("display"), "client": client}.items() if v}).encode()
+                except (ValueError, AttributeError):
+                    status, body, whole = 502, b'{"error": "the agent gave no state"}', {}
+            SHARED[user] = (now, status, body, whole.get("at"))
+        return SHARED[user][1:]
+
+
 class Front(BaseHTTPRequestHandler):
-    def answer(self, status, body, kind="application/json", cache="no-store"):
+    def answer(self, status, body, kind="application/json", cache="no-store", later=None):
         self.send_response(status)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache)
+        if later:
+            self.send_header("Retry-After", later)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
 
     def state(self):
-        given = self.headers.get("Authorization", "").removeprefix("Bearer ")
-        if not hmac.compare_digest(given.encode(), os.environ["APP_KEY"].encode()):
+        given = self.headers.get("Authorization")
+        if given is None and self.command in ("GET", "HEAD"):
+            return self.read()
+        if not hmac.compare_digest((given or "").removeprefix("Bearer ").encode(), os.environ["APP_KEY"].encode()):
             return self.answer(401, b'{"error": "wrong or missing key"}')
         size = int(self.headers.get("Content-Length") or 0)
         if size > 100_000:
             return self.answer(413, b'{"error": "too large"}')
-        request = urllib.request.Request(MOTE + self.path, self.rfile.read(size) if self.command == "PATCH" else None,
-                                         {"Authorization": f"Bearer {os.environ['MOTE_KEY']}", "Content-Type": "application/json"},
-                                         method=self.command)
+        writes = self.command == "PATCH"
+        return self.answer(*mote("PATCH" if writes else "GET", self.path, self.rfile.read(size) if writes else None))
+
+    def read(self):
+        """GET /v1/state?user=... without a key. With `at` and `wait`, as mote has them, the answer comes when the state
+        is another one, or the time is up. Only these three go on: a session named by its id is not for the public."""
+        ask = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
         try:
-            with urllib.request.urlopen(request, timeout=70) as r:
-                return self.answer(r.status, r.read())
-        except urllib.error.HTTPError as e:
-            return self.answer(e.code, e.read())
-        except OSError:
-            return self.answer(502, b'{"error": "the agent is not reachable"}')
+            at = float(ask["at"]) if "at" in ask else None
+            wait = float(ask.get("wait") or 0)
+        except ValueError:
+            return self.answer(400, b'{"error": "at and wait are numbers"}')
+        if not ask.get("user"):
+            return self.answer(404, b'{"error": "GET /v1/state?user=..."}')
+        if not READERS.acquire(blocking=False):
+            return self.answer(503, b'{"error": "too many readers at once"}', later="5")
+        try:
+            until = time.monotonic() + (min(wait, 60) if wait > 0 else 0)  # not NaN, which would wait forever
+            while True:
+                status, body, now = public(ask["user"])
+                if at is None or now != at or time.monotonic() >= until:
+                    return self.answer(status, body)
+                time.sleep(1)
+        finally:
+            READERS.release()
 
     def file(self):
         path = (DIST / self.path.split("?")[0].lstrip("/")).resolve()

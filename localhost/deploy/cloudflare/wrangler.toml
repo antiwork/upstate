@@ -1,0 +1,8 @@
+# iocaihost.com on Cloudflare, in front of the server: see "A domain on Cloudflare" in the README.
+# The deploy gives the domain the Worker's DNS record; the domain must have no A, AAAA or CNAME record of its own.
+name = "localhost-iocaihost"
+main = "worker.js"
+compatibility_date = "2025-09-01"
+workers_dev = false
+preview_urls = false
+routes = [{ pattern = "iocaihost.com", custom_domain = true }]

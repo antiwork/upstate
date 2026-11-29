@@ -61,7 +61,7 @@ aws cloudformation deploy --stack-name localhost --template-file deploy/aws.yaml
 aws cloudformation describe-stacks --stack-name localhost --query "Stacks[0].Outputs"
 ```
 
-It makes one Ubuntu 24.04 instance (`t3.small`), a fixed address, a firewall that lets in only the web, a daily snapshot of the disk, and a role for Session Manager, so there is no SSH key and port 22 is closed. Point an A record of the domain at the address in the outputs. If the domain's DNS is in Route 53, add `--parameter-overrides DomainName=<domain> HostedZoneId=<zone id>` and the stack makes the record.
+It makes one Ubuntu 24.04 instance (`t3.small`), a fixed address, a firewall that lets in only the web, a daily snapshot of the disk, and a role for Session Manager, so there is no SSH key and port 22 is closed. Point an A record of the domain at the address in the outputs, or see *A domain on Cloudflare* below. If the domain's DNS is in Route 53, add `--parameter-overrides DomainName=<domain> HostedZoneId=<zone id>` and the stack makes the record.
 
 **2. Set it up.** Open a shell with the `Connect` command from the outputs. Clone this repository as the `ubuntu` user, then:
 
@@ -74,6 +74,16 @@ sudo deploy/setup.sh <domain> America/New_York
 The time zone is the one of the calendar: the picks are made on the 1st at 09:00 in it. The first run stops before starting the agents and tells you which keys to put in `sandbox/.env`. Fill them in and run the same command again. It ends by printing the address, the password of the site and what the phone app needs.
 
 **Claude on Amazon Bedrock.** To use the server's role in place of an Anthropic key, leave `ANTHROPIC_API_KEY` empty and add `BEDROCK_REGION=us-east-2` to `sandbox/.env`, or another region where the account has Claude. The setup then runs [`deploy/model-relay`](deploy/model-relay) on the host as `localhost-model`. It takes mote's calls on Docker's bridge, with a token of its own, and signs them with the role, which the stack allows to call Claude and nothing else on Bedrock. The agents hold that token, never an AWS key.
+
+**A domain on Cloudflare.** A domain on Cloudflare can also reach the server through the Worker in [`deploy/cloudflare`](deploy/cloudflare), in place of the A record. The server then keeps its own name, its address with dashes under sslip.io (`203-0-113-7.sslip.io` for 203.0.113.7). Run the setup with that name, then, on a machine logged in to wrangler:
+
+```
+cd deploy/cloudflare
+npx wrangler deploy
+printf https://203-0-113-7.sslip.io | npx wrangler secret put ORIGIN
+```
+
+`wrangler.toml` is set for iocaihost.com. The deploy gives the domain the Worker's DNS record, so the domain must have no record of its own first: Cloudflare replaces one only for a login that may edit DNS, which wrangler's login may not. The Worker passes each request on, so Caddy still asks for the password, and it caches nothing, since the web build holds the app key.
 
 **3. Later.** To update, `git pull` and run the setup again; it keeps every key. `/etc/localhost/agents.env` has `LOCALHOST_COST_CAP`, the most one tick may spend in dollars (2.00 to start). `bin/tick` refuses to run without it and stops the run when it is passed; the prices it counts with are in `bin/prices.json`.
 
@@ -170,6 +180,7 @@ Left there: Postgres, the Terraform stack, five picks a month, inns and hotels, 
 
 Each of these needs something only you have.
 
-- **No crawl has run.** It needs the Brave Search and Google Places keys; Claude can come from Amazon Bedrock. Steps 2 to 4 of the build order (36 houses,- **The server runs without its agents.** The stack is up, and the setup ran on it from start to finish, with Claude on Amazon Bedrock through the server's role. CI runs the whole setup on a fresh Ubuntu on each push. The agents start once the two keys are in `sandbox/.env`, and the site moves to its domain once an A record points at the server.used to start it because of the account's billing for Actions.
+- **No crawl has run.** It needs the Brave Search and Google Places keys; Claude can come from Amazon Bedrock. Steps 2 to 4 of the build order (36 houses, the golden set, picks worth booking) are still to be earned.
+- **The server runs without its agents.** The stack is up, and the setup ran on it from start to finish, with Claude on Amazon Bedrock through the server's role. CI runs the whole setup on a fresh Ubuntu on each push. The agents start once the two keys are in `sandbox/.env`.
 - **No phone has run the app.** The web build was driven in a browser, the iOS and Android bundles build, and `expo prebuild` makes both native projects with the icon, the splash screen and the notification icon. A build for a real phone needs an Expo account, and Android push needs a Firebase project.
 - **The app store name and the business model** are still open, as in the spec.

@@ -689,7 +689,7 @@ class Front(unittest.TestCase):
         jar = cookie.split(";")[0]
         self.assertEqual(self.ask("GET", "/v1/state", cookie=jar)[0], 404)  # Sam has no state, and sees none of Robin's
         self.assertNotEqual(self.seen[-1][1]["user"], user)
-        self.assertEqual(self.ask("GET", "/v1/account", cookie=jar)[1], {"email": "sam@example.com", "passkeys": []})
+        self.assertEqual(self.ask("GET", "/v1/account", cookie=jar)[1], {"email": "sam@example.com", "passkeys": [], "tokens": []})
         _, sam, _ = self.ask("POST", "/v1/session", {"email": "sam@example.com", "password": "long enough", "app": True})
         self.assertEqual(self.ask("PATCH", "/v1/state", {"client": {}}, cookie=jar, origin="https://elsewhere.example")[0], 403)
         self.assertEqual(self.ask("PATCH", "/v1/state", {"client": {}}, cookie=jar, origin=self.site)[0], 200)
@@ -727,6 +727,86 @@ class Front(unittest.TestCase):
         self.assertNotIn("client", self.states[user])
         self.assertEqual(self.ask("POST", "/v1/session", {"email": "robin@example.com", "password": "a new password"})[0], 401)
         self.assertEqual(self.accounts("list").stdout, "")
+
+    def rpc(self, token, message, version=None, origin=None, method="POST"):
+        """(status, the JSON of the answer or None, its headers) of one JSON-RPC message to /mcp."""
+        headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+                   **({"Authorization": f"Bearer {token}"} if token else {}), **({"MCP-Protocol-Version": version} if version else {}),
+                   **({"Origin": origin} if origin else {})}
+        data = None if method == "GET" else json.dumps({"jsonrpc": "2.0", **message}).encode()
+        request = urllib.request.Request(f"http://127.0.0.1:{self.port}/mcp", data, headers, method=method)
+        try:
+            with self.opener.open(request, timeout=10) as r:
+                status, data, got = r.status, r.read(), r.headers
+        except urllib.error.HTTPError as e:
+            status, data, got = e.code, e.read(), e.headers
+        return status, json.loads(data) if data else None, got
+
+    def tool(self, token, name, **arguments):
+        status, said, _ = self.rpc(token, {"id": 7, "method": "tools/call", "params": {"name": name, "arguments": arguments}}, "2025-06-18")
+        self.assertEqual(status, 200, said)
+        return json.loads(said["result"]["content"][0]["text"]), said["result"]["isError"]
+
+    def test_an_agent_token_reads_its_own_account_through_mcp_and_nothing_else(self):
+        fresh()
+        mill, _ = verified("The Mill House"), verified("Orchard Cottage", booking_url="https://orchard.example.com/book")
+        picks.store(picks.PICKS / "2026-12.md", {"month": "2026-12", "weekend": "2026-12-11", "sent": "2026-12-01"},
+                    {mill: {"name": "The Mill House", "town": "Milltown, NY", "region": REGION, "why": "Run by one family since 1979.", "response": ""}})
+        _, robin, _ = self.ask("POST", "/v1/account", {"email": "robin@example.com", "password": "long enough", "app": True, "invite": self.invite("robin")})
+        _, sam, _ = self.ask("POST", "/v1/account", {"email": "sam@example.com", "password": "long enough", "app": True, "invite": self.invite()})
+        self.assertEqual(self.ask("POST", "/v1/tokens", {})[0], 401)
+        status, made, _ = self.ask("POST", "/v1/tokens", {}, token=robin["token"])
+        self.assertEqual((status, [t["used"] for t in made["tokens"]], made["passkeys"]), (201, [None], []))
+        self.assertRegex(made["token"], r"^lh_[\w-]{32}$")
+        key, other = made["token"], self.ask("POST", "/v1/tokens", {}, token=sam["token"])[1]["token"]
+        self.assertNotIn("token", self.ask("GET", "/v1/account", token=robin["token"])[1]["tokens"][0])  # shown once, kept as its hash
+
+        hello = {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}
+        status, said, got = self.rpc(None, hello)
+        self.assertEqual((status, got["WWW-Authenticate"]), (401, 'Bearer realm="Localhost"'))
+        self.assertEqual(self.rpc(robin["token"], hello)[0], 401)  # a session of the app is not an agent token
+        for path in ("/v1/state", "/v1/account"):
+            self.assertEqual(self.ask("GET", path, token=key)[0], 401)  # and an agent token is not a session
+        status, said, _ = self.rpc(key, hello)
+        self.assertEqual((status, said["id"], said["result"]["protocolVersion"], said["result"]["serverInfo"]["name"]), (200, 1, "2025-06-18", "localhost"))
+        older = {**hello, "params": {**hello["params"], "protocolVersion": "2024-11-05"}}
+        self.assertEqual(self.rpc(key, older)[1]["result"]["protocolVersion"], "2025-06-18")
+        self.assertEqual(self.rpc(key, {"method": "notifications/initialized"}, "2025-06-18")[:2], (202, None))
+        tools = self.rpc(key, {"id": 2, "method": "tools/list"}, "2025-06-18")[1]["result"]["tools"]
+        self.assertEqual([t["name"] for t in tools], ["monthly_picks", "search_stays", "request_booking", "pending_requests"])
+        self.assertEqual(self.rpc(key, {"id": 3, "method": "tools/call", "params": []}, "2025-06-18")[1]["error"]["code"], -32602)
+
+        said, failed = self.tool(key, "monthly_picks")
+        self.assertEqual((failed, said["month"], [(p["house"], p["why"]) for p in said["picks"]]), (False, "2026-12", [(mill, "Run by one family since 1979.")]))
+        self.assertEqual(self.tool(key, "search_stays")[0]["count"], 2)
+        self.assertIn("YYYY-MM", self.tool(key, "monthly_picks", month="../regions/test-valley/region")[0]["error"])
+        said, failed = self.tool(other, "monthly_picks")  # Sam's account names no region: none of Robin's picks
+        self.assertEqual((failed, said["error"]), (True, "no picks yet: no region is set up for this account"))
+        self.assertEqual((self.tool(other, "search_stays")[0]["count"], self.tool(other, "pending_requests")[0]["count"]), (0, 0))
+        first, last = (date.today() + timedelta(days=20)).isoformat(), (date.today() + timedelta(days=22)).isoformat()
+        said, failed = self.tool(other, "request_booking", house=mill, check_in=first, check_out=last)
+        self.assertTrue(failed and "not a house that can be shown" in said["error"])
+        self.assertFalse(list(bookings.REQUESTS.glob("*.md")) if bookings.REQUESTS.exists() else [])
+        said, failed = self.tool(key, "request_booking", house=mill, check_in=first, check_out=last)
+        self.assertEqual((failed, said["request"]["status"]), (False, "recorded"))
+        self.assertEqual((self.tool(key, "pending_requests")[0]["count"], self.tool(other, "pending_requests")[0]["count"]), (1, 0))
+
+        status, _, got = self.rpc(key, None, method="GET")
+        self.assertEqual((status, got["Allow"]), (405, "POST"))
+        self.assertEqual(self.rpc(key, hello, origin="https://elsewhere.example")[0], 403)
+        status, said, _ = self.rpc(key, hello, "1999-01-01")
+        self.assertEqual((status, said["error"]["code"]), (400, -32600))
+        (mine,) = self.ask("GET", "/v1/account", token=robin["token"])[1]["tokens"]
+        self.assertIsNotNone(mine["used"])
+        self.assertEqual(self.ask("DELETE", "/v1/tokens/nope", token=robin["token"])[0], 404)
+        self.assertEqual(self.ask("DELETE", f"/v1/tokens/{mine['id']}", token=sam["token"])[0], 404)  # only its own account removes it
+        self.assertEqual(self.ask("DELETE", f"/v1/tokens/{mine['id']}", token=robin["token"])[1]["tokens"], [])
+        self.assertEqual(self.rpc(key, hello)[0], 401)
+        for _ in range(9):
+            self.assertEqual(self.ask("POST", "/v1/tokens", {}, token=sam["token"])[0], 201)
+        self.assertEqual(self.ask("POST", "/v1/tokens", {}, token=sam["token"])[0], 409)
+        self.assertEqual(self.ask("DELETE", "/v1/account", token=sam["token"])[0], 200)
+        self.assertEqual(self.rpc(other, hello)[0], 401)  # the tokens go with the account
 
     def test_a_passkey_is_added_and_then_signs_in(self):
         phone = Authenticator()

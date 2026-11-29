@@ -24,9 +24,10 @@ def day(value, field):
         raise Refused(f"{field} must be a date like 2026-12-12, got {value!r}")
 
 
-def create(house, check_in, check_out, party=None, note="", today=None):
-    """Write one request and tell the person. Returns the request as a dict."""
-    can = {slug: (region, keys) for slug, region, keys, _ in picks.houses()}
+def create(house, check_in, check_out, party=None, note="", today=None, user=None):
+    """Write one request and tell the person. Returns the request as a dict. With a user, only a house of that user's
+    regions can be asked for."""
+    can = {slug: (region, keys) for slug, region, keys, _ in picks.houses(user)}
     if house not in can:
         raise Refused(f"{house!r} is not a house that can be shown: use a slug from monthly_picks or search_stays")
     region, keys = can[house]
@@ -56,11 +57,12 @@ def create(house, check_in, check_out, party=None, note="", today=None):
     return request
 
 
-def listing(status=None, limit=20):
-    """The requests on file, newest stay first."""
+def listing(status=None, limit=20, user=None):
+    """The requests on file, newest stay first. With a user, only those for a house of that user's regions."""
+    folders = None if user is None else {folder.name for folder in lib.regions(user)}
     rows = []
     for path in sorted(REQUESTS.glob("*.md"), reverse=True):
         keys, body = lib.read(path)
-        if status in (None, "", keys.get("status")):
+        if status in (None, "", keys.get("status")) and (folders is None or keys.get("region") in folders):
             rows.append({**keys, "note": body.strip()})
     return rows[:limit]

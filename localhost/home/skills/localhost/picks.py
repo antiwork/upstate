@@ -52,10 +52,11 @@ def picked():
     return {slug for path in months() for slug in load(path)[1]}
 
 
-def houses():
-    """[(slug, region, keys, body)] for every house that can be shown: it passes the check and every setting of its region."""
+def houses(user=None):
+    """[(slug, region, keys, body)] for every house that can be shown: it passes the check and every setting of its region.
+    With a user, only the houses of that user's regions."""
     out = []
-    for folder in lib.regions():
+    for folder in lib.regions(user):
         region = lib.region(folder)
         for path in sorted((folder / "properties").glob("*.md")):
             keys, body = lib.read(path)

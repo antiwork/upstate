@@ -32,12 +32,12 @@ The houses and the pictures of them are made up: drawings stand in for photograp
 | `home/skills/localhost/` | The skill the agents read, and the scripts that do what must be the same every time |
 | `bin/tick` | Runs the events that are due, under a cost cap |
 | `bin/front` | Serves the web build, signs people in, and passes each account's reads and writes of its own state to `mote serve` |
-| `bin/auth.py`, `bin/accounts` | The accounts: email and password, passkeys and sessions, the invites and the waitlist, in one SQLite file. `bin/accounts` lists the accounts and the waitlist, makes an invite, takes an email off the waitlist, links an account to the user of a region, sets a password and deletes one |
-| `bin/mcp` | An MCP server for other agents: read the picks, search the houses, file a booking request |
+| `bin/auth.py`, `bin/accounts` | The accounts: email and password, passkeys, sessions and agent tokens, the invites and the waitlist, in one SQLite file. `bin/accounts` lists the accounts and the waitlist, makes an invite, takes an email off the waitlist, links an account to the user of a region, sets a password and deletes one |
+| `bin/mcp` | An MCP server for other agents: read the picks, search the houses, file a booking request. Over stdio, and over HTTP at `/mcp` of the site, where each agent token sees its own account's |
 | `sandbox/` | The container the agents run in, and how to start it |
 | `deploy/` | One AWS server for all of it: a CloudFormation template, a setup script, and the relay to Claude on Amazon Bedrock |
 | `app/` | The Expo app: the welcome page with the waitlist, sign-in, the sign-up of an invite, Picks, Property, Saved, Account |
-| `tests/` | 59 tests, with no network and no model |
+| `tests/` | 60 tests, with no network and no model |
 
 ## How a month runs
 
@@ -93,7 +93,7 @@ What the setup does about access:
 - **Signed out, the site is a welcome page and a waitlist.** It says what Localhost is, shows a screen of the app, and takes an email for the waitlist, which `bin/accounts waitlist` lists. An account takes an invite: a link that `sudo docker exec localhost-serve bin/accounts invite [<user>]` prints, good for one account within 14 days, and sent by hand.
 - **Each person signs in, and sees only their own picks.** The invite's page makes the account with an email and a password, and offers a passkey right after, with which they sign in from then on. Each account reads and writes only its own state. The agents pick for the user a region file names: an invite that names that user gives its account those picks, and any other account starts empty until `bin/accounts link <email> <user>` links it.
 - **What signing in keeps.** Passwords are hashed with scrypt, and five wrong tries lock an address for 15 minutes. A session is a cookie that no script of the page can read, and the phone app keeps its own in the keychain; the server keeps only its SHA-256, and ends it after 90 days unused. A write must come from the site.
-- **The app's server cannot change the product.** Its container gets the repository read-only and can write only `home/sessions`, where the state is, and `/var/lib/localhost`, where the accounts are. It holds no key of the crawl, and the agents' container cannot read the accounts.
+- **The app's server cannot change the product.** Its container gets the repository read-only and can write only `home/sessions`, where the state is, `/var/lib/localhost`, where the accounts are, and what MCP writes: `home/requests` and the log of a push. It holds no key of the crawl, and the agents' container cannot read the accounts.
 - **The agents cannot reach the server's AWS role.** The instance metadata service answers one hop only, which a container is not. With Bedrock, the relay on the host uses the role for them, for Claude only.
 
 Backups: the houses, the picks and the taste are on that one disk, committed to the clone's git after each run. The stack takes a snapshot of the disk each day and keeps seven. To go back, make a volume from a snapshot in the EC2 console and attach it in place of the server's disk.
@@ -139,6 +139,12 @@ The app then writes its Expo push token into the state, and the next picks are p
 ## For other agents
 
 `bin/mcp` is an MCP server over stdio, for the agents a person already has. On the server it runs inside the sandbox: `docker exec -i localhost-agents bin/mcp`.
+
+The site has it too, over HTTP, at `https://<site>/mcp`: one JSON-RPC message per POST, with one JSON answer, and no stream. An account makes an agent token on its Account page, sees it that once, and gives it to its agent as a bearer token; it removes it there too. Over HTTP the tools see only the regions of that account's user, so only its picks, its houses and its requests. A session of the app does not work at `/mcp`, and an agent token works nowhere else. In Claude Code:
+
+```sh
+claude mcp add --transport http localhost https://<site>/mcp --header "Authorization: Bearer <the token>"
+```
 
 | Tool | What it answers |
 | --- | --- |

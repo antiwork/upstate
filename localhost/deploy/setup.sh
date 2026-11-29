@@ -22,7 +22,7 @@
 #   /etc/localhost/agents.env    the cost cap of one tick, and the time zone of the calendar
 #   /etc/localhost/model.env     with Bedrock, the token and the address of localhost-model for the agents, made here
 # The accounts are in /var/lib/localhost/accounts.sqlite3, which only the owner of the repository reads: each with
-# its password, hashed with scrypt, its passkeys, and its sessions, kept as their SHA-256.
+# its password, hashed with scrypt, its passkeys, and its sessions and agent tokens, kept as their SHA-256.
 set -eu
 
 [ "$(id -u)" = 0 ] || { echo "run it with sudo" >&2; exit 1; }
@@ -83,7 +83,7 @@ echo "4/6 the web build"
 docker run --rm --user "$OWNER" -e HOME=/tmp -e CI=1 -e EXPO_NO_TELEMETRY=1 -e EXPO_PUBLIC_API_URL= \
   -v "$REPO/app":/app -w /app node:22-slim \
   sh -c 'npm ci --silent --no-audit --no-fund && npx expo export --platform web >/dev/null'
-install -d -o "${OWNER%%:*}" -g "${OWNER##*:}" home/sessions home/logs
+install -d -o "${OWNER%%:*}" -g "${OWNER##*:}" home/sessions home/logs home/requests
 
 echo "5/6 services"
 cat > /etc/systemd/system/localhost-agents.service <<UNIT
@@ -104,7 +104,8 @@ RestartSec=30
 [Install]
 WantedBy=multi-user.target
 UNIT
-# The server of the app can read the repository and write only the sessions, where the state is, and the accounts.
+# The server of the app can read the repository and write only the sessions, where the state is, the accounts, and
+# what MCP at /mcp writes: a booking request, and the log line of the push that tells the person about it.
 cat > /etc/systemd/system/localhost-serve.service <<UNIT
 [Unit]
 Description=Localhost: mote serve and the front of the app
@@ -116,7 +117,8 @@ ExecStartPre=-/usr/bin/docker stop localhost-serve
 ExecStart=/usr/bin/docker run --rm --name localhost-serve --env-file /etc/localhost/serve.env \\
   -e FRONT_HOST=0.0.0.0 -e SITE=$SITE -e ACCOUNTS=/data/accounts.sqlite3 --user $OWNER -p 127.0.0.1:8080:8080 \\
   --cap-drop ALL --security-opt no-new-privileges \\
-  -v $REPO:/repo:ro -v $REPO/home/sessions:/repo/home/sessions -v /var/lib/localhost:/data \\
+  -v $REPO:/repo:ro -v $REPO/home/sessions:/repo/home/sessions -v $REPO/home/requests:/repo/home/requests \\
+  -v $REPO/home/logs:/repo/home/logs -v /var/lib/localhost:/data \\
   localhost-agents sandbox/serve 8080
 ExecStop=/usr/bin/docker stop localhost-serve
 Restart=always
@@ -204,6 +206,7 @@ Localhost is on $SITE
   the model            $MODEL
   the accounts         sudo docker exec localhost-serve bin/accounts list, and link <email> <user> to give one other picks
   the phone app        EXPO_PUBLIC_API_URL=$SITE
+  your own agents      MCP at $SITE/mcp, with a token that the account makes in the app, under Account
   what happened        journalctl -u localhost-agents -f, and $REPO/home/logs/runs.jsonl
   crawl now            sudo docker exec -e LOCALHOST_EVENT=crawl localhost-agents home/skills/localhost/crawl.py
 DONE

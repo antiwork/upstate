@@ -11,13 +11,22 @@ other (GET and PATCH /v1/state): the user is the account's, never one that a req
 only what the app shows, `display` and `client`. A browser keeps its session in a cookie that the page cannot read; the
 phone app sends its session as a bearer token. A write must be JSON, and from SITE or this host when it says where it
 is from. A prompt to the agent (/v1/chat/completions) is never passed on, because mote runs every command. The key of
-mote stays here. The standard library, and py_webauthn for passkeys."""
+mote stays here.
+
+Another agent of the person, Claude or one of their own, uses Localhost through MCP at /mcp: the tools of bin/mcp, over
+HTTP, for the regions of that account's user alone. It sends an agent token, which the account makes in the app and sees
+once, as a bearer token. A session does not work there, and an agent token works nowhere else. Each POST is one JSON-RPC
+message and gets one JSON answer; there is no stream and no MCP session to keep. The standard library, and py_webauthn
+for passkeys."""
 import http.cookies
+import importlib.machinery
+import importlib.util
 import json
 import math
 import os
 import sys
 import threading
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -37,6 +46,8 @@ TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": 
 COOKIE, AGE = "__Host-session", 400 * 86400  # the longest a browser keeps a cookie; the session itself ends after auth.DAYS unused
 SHOWN = ("at", "display", "client")  # of the state, what an account gets: not what the agent did
 READERS = threading.BoundedSemaphore(100)  # reads at one time, most of them waiting for a change; one more comes back later
+AGENTS = threading.BoundedSemaphore(20)  # MCP calls at one time; each reads the files of the home
+LOADING = threading.Lock()
 
 
 def mote(method, path, body=None):
@@ -61,10 +72,21 @@ def mote(method, path, body=None):
     return status, answer
 
 
+def tools(loaded={}):
+    """bin/mcp, loaded once: the tools of the stdio server, which each call here gets for the user of one account."""
+    with LOADING:
+        if "mcp" not in loaded:
+            loader = importlib.machinery.SourceFileLoader("mcp_tools", str(Path(__file__).resolve().parent / "mcp"))
+            module = importlib.util.module_from_spec(importlib.util.spec_from_loader("mcp_tools", loader))
+            loader.exec_module(module)
+            loaded["mcp"] = module
+        return loaded["mcp"]
+
+
 class Front(BaseHTTPRequestHandler):
     accounts = None  # an auth.Accounts, which main makes
 
-    def answer(self, status, body, kind="application/json", cache="no-store", later=None, cookie=None):
+    def answer(self, status, body, kind="application/json", cache="no-store", later=None, cookie=None, headers=None):
         self.send_response(status)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
@@ -75,6 +97,8 @@ class Front(BaseHTTPRequestHandler):
             self.send_header("Retry-After", later)
         if cookie is not None:
             self.send_header("Set-Cookie", f"{COOKIE}={cookie}; Path=/; Max-Age={AGE if cookie else 0}; HttpOnly; Secure; SameSite=Lax")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -87,8 +111,12 @@ class Front(BaseHTTPRequestHandler):
         try:
             if path == "/v1/state" and self.command in ("GET", "HEAD", "PATCH"):
                 return self.state()
+            if path == "/mcp":
+                return self.mcp()
             if path.startswith("/v1/passkeys/") and path != "/v1/passkeys/challenge" and self.command == "DELETE":
                 return self.unkey(urllib.parse.unquote(path.removeprefix("/v1/passkeys/")))
+            if path.startswith("/v1/tokens/") and self.command == "DELETE":
+                return self.untoken(urllib.parse.unquote(path.removeprefix("/v1/tokens/")))
             if (self.command, path) in API:
                 return API[self.command, path](self)
             if self.command in ("GET", "HEAD") and not path.startswith("/v1/"):
@@ -244,6 +272,46 @@ class Front(BaseHTTPRequestHandler):
         self.accounts.remove_passkey(account, name)
         return self.give(200, self.accounts.describe(account))
 
+    def make_token(self):  # POST /v1/tokens: an agent token, for /mcp, shown in this answer and never again
+        self.fields()
+        account = self.account()
+        token = self.accounts.make_token(account)
+        return self.give(201, {**self.accounts.describe(account), "token": token})
+
+    def untoken(self, name):  # DELETE /v1/tokens/<id>
+        self.body()
+        account = self.account()
+        self.accounts.remove_token(account, name)
+        return self.give(200, self.accounts.describe(account))
+
+    def mcp(self):
+        """POST /mcp: one JSON-RPC message of MCP, from an agent with an agent token, answered for that account's user."""
+        if self.command != "POST":  # no stream to open with a GET, and no MCP session to end with a DELETE
+            return self.answer(405, b'{"error": "MCP here is a POST of one JSON-RPC message."}', headers={"Allow": "POST"})
+        given = self.headers.get("Authorization", "")
+        account = self.accounts.agent(given.removeprefix("Bearer ").strip()) if given.startswith("Bearer ") else None
+        if not account:
+            return self.answer(401, b'{"error": "Send an agent token as a bearer token: make one in the app, under Account."}',
+                               headers={"WWW-Authenticate": 'Bearer realm="Localhost"'})
+        mcp = tools()
+        version = self.headers.get("MCP-Protocol-Version")
+        if version is not None and version not in mcp.PROTOCOLS:
+            return self.give(400, {"jsonrpc": "2.0", "id": None, "error": {
+                "code": -32600, "message": f"MCP-Protocol-Version {version} is not one of {', '.join(mcp.PROTOCOLS)}"}})
+        message = self.fields()
+        if "method" not in message or message.get("id") is None:  # an answer, or a notification: nothing to say back
+            return self.answer(202, b"")
+        if not AGENTS.acquire(blocking=False):
+            return self.answer(503, b'{"error": "Too many at once. Try again in a moment."}', later="5")
+        try:
+            reply = mcp.handle(message, account["user"])
+        except Exception:
+            traceback.print_exc()
+            reply = {"jsonrpc": "2.0", "id": message.get("id"), "error": {"code": -32603, "message": "Localhost could not answer that."}}
+        finally:
+            AGENTS.release()
+        return self.give(200, reply)
+
     def file(self):
         path = (DIST / self.path.split("?")[0].lstrip("/")).resolve()
         if DIST not in path.parents and path != DIST:
@@ -263,7 +331,7 @@ API = {("POST", "/v1/account"): Front.join, ("GET", "/v1/account"): Front.me, ("
        ("POST", "/v1/session"): Front.sign_in, ("DELETE", "/v1/session"): Front.sign_out,
        ("POST", "/v1/session/challenge"): Front.challenge, ("POST", "/v1/session/passkey"): Front.sign_in_with_passkey,
        ("POST", "/v1/passkeys/challenge"): Front.key_options, ("POST", "/v1/passkeys"): Front.add_key,
-       ("POST", "/v1/waitlist"): Front.wait}
+       ("POST", "/v1/waitlist"): Front.wait, ("POST", "/v1/tokens"): Front.make_token}
 
 
 def main(argv):

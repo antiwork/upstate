@@ -5,11 +5,14 @@ import { Alert, Platform, StyleSheet, Text, View } from 'react-native';
 import { Button } from '../../components/Button';
 import { Page, Section, Title } from '../../components/Page';
 import { useAccount } from '../../lib/account';
+import { site } from '../../lib/api';
 import { passkeyProblem, passkeysWork } from '../../lib/passkey';
 import { thisPhonesToken } from '../../lib/push';
 import { useStore } from '../../lib/store';
 import { radius, rounded, shadow, type, useTheme } from '../../lib/theme';
 
+const code = Platform.select({ ios: 'Menlo', android: 'monospace', default: 'ui-monospace, SFMono-Regular, Menlo, monospace' });
+const canCopy = Platform.OS === 'web' && typeof navigator !== 'undefined' && Boolean(navigator.clipboard);
 const day = (seconds: number) => new Date(seconds * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 
 /** Yes or no, before a thing that cannot be undone: the browser's own question, or the phone's. */
@@ -30,10 +33,12 @@ function sure(title: string, message: string, action: string) {
 
 export default function AccountScreen() {
   const theme = useTheme();
-  const { account, addPasskey, removePasskey, signOut, leave } = useAccount();
+  const { account, addPasskey, removePasskey, makeToken, removeToken, signOut, leave } = useAccount();
   const { dropPushToken } = useStore();
   const [busy, setBusy] = useState('');
   const [problem, setProblem] = useState('');
+  const [made, setMade] = useState<{ id: string; token: string } | null>(null); // the token just made: the server gives it this once
+  const [copied, setCopied] = useState(false);
   if (!account) return null;
 
   const run = async (what: string, work: () => Promise<unknown>) => {
@@ -72,6 +77,67 @@ export default function AccountScreen() {
           <Text style={[type.footnote, { color: theme.secondary }]}>Passkeys work in a browser for now.</Text>
         )}
       </Section>
+      <Section title="Agents">
+        <Text style={[type.subhead, { color: theme.secondary }]}>
+          Claude, or another agent that speaks MCP, can read your picks and ask for a stay. Give it this address and a token.
+        </Text>
+        <Text selectable style={[styles.code, { color: theme.label }]}>{`${site()}/mcp`}</Text>
+        {made ? (
+          <View style={[styles.made, rounded(radius.control), { backgroundColor: theme.fill }]}>
+            <Text selectable style={[styles.code, { color: theme.label }]}>
+              {made.token}
+            </Text>
+            <View style={styles.madeEnd}>
+              <Text style={[type.footnote, styles.rowText, { color: theme.secondary }]}>You see it this once.</Text>
+              {canCopy ? (
+                <Button
+                  kind="plain"
+                  title={copied ? 'Copied' : 'Copy'}
+                  onPress={() => navigator.clipboard.writeText(made.token).then(() => setCopied(true), () => setCopied(false))}
+                />
+              ) : null}
+            </View>
+          </View>
+        ) : null}
+        {account.tokens.length > 0 && (
+          <View style={[styles.list, rounded(radius.card), shadow.card, { backgroundColor: theme.card }]}>
+            {account.tokens.map((token, i) => (
+              <View key={token.id} style={[styles.row, i > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.separator }]}>
+                <Ionicons name="link-outline" size={20} color={theme.secondary} />
+                <View style={styles.rowText}>
+                  <Text style={[type.headline, { color: theme.label }]}>Made {day(token.created)}</Text>
+                  <Text style={[type.footnote, { color: theme.secondary }]}>{token.used ? `Used ${day(token.used)}` : 'Not used yet'}</Text>
+                </View>
+                <Button
+                  kind="plain"
+                  danger
+                  title="Remove"
+                  busy={busy === token.id}
+                  disabled={Boolean(busy)}
+                  onPress={() =>
+                    run(token.id, async () => {
+                      await removeToken(token.id);
+                      if (made?.id === token.id) setMade(null);
+                    })
+                  }
+                />
+              </View>
+            ))}
+          </View>
+        )}
+        <Button
+          icon="add"
+          title="Make a token"
+          busy={busy === 'token'}
+          disabled={Boolean(busy)}
+          onPress={() =>
+            run('token', async () => {
+              setCopied(false);
+              setMade(await makeToken());
+            })
+          }
+        />
+      </Section>
       <View style={styles.end}>
         <Button
           title="Sign out"
@@ -109,4 +175,7 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingLeft: 18, paddingRight: 14, paddingVertical: 12 },
   rowText: { flex: 1, gap: 1 },
   end: { gap: 10, marginTop: 12 },
+  code: { fontFamily: code, fontSize: 14, lineHeight: 20 },
+  made: { gap: 8, padding: 14 },
+  madeEnd: { flexDirection: 'row', alignItems: 'center', gap: 10 },
 });

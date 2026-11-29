@@ -202,8 +202,10 @@ REGION = {"name": str, "user": str, "home_base": str, "home_lat": (int, float), 
           "trust_threshold": int}
 
 
-def regions():
-    return sorted(p.parent for p in REGIONS.glob("*/region.md"))
+def regions(user=None):
+    """The folders of the regions, or of those whose region file names this user."""
+    found = sorted(p.parent for p in REGIONS.glob("*/region.md"))
+    return found if user is None else [f for f in found if read(f / "region.md")[0].get("user") == user]
 
 
 def region(folder):

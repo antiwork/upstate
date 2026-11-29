@@ -5,7 +5,8 @@ import { call, inBrowser, keepToken, loadToken, Refused } from './api';
 import { newPasskey, signWithPasskey, type MakeOptions, type UseOptions } from './passkey';
 
 export type Passkey = { id: string; created: number; used: number | null }; // times in seconds
-export type Account = { email: string; passkeys: Passkey[] };
+export type Token = { id: string; created: number; used: number | null }; // an agent token, for MCP: only the server has it
+export type Account = { email: string; passkeys: Passkey[]; tokens: Token[] };
 type Signed = Account & { token?: string }; // the phone app's session comes as a token
 
 type Accounts = {
@@ -18,6 +19,8 @@ type Accounts = {
   signInWithPasskey: () => Promise<void>;
   addPasskey: () => Promise<Account>;
   removePasskey: (id: string) => Promise<void>;
+  makeToken: () => Promise<{ id: string; token: string }>; // a new agent token, which the server gives this once
+  removeToken: (id: string) => Promise<void>;
   signOut: () => Promise<void>;
   leave: () => Promise<void>; // the account and its state, deleted
   lost: () => void; // the server said the session is over
@@ -31,7 +34,7 @@ export function useAccount() {
   return accounts;
 }
 
-const shown = ({ email, passkeys }: Account): Account => ({ email, passkeys });
+const shown = ({ email, passkeys, tokens }: Account): Account => ({ email, passkeys, tokens: tokens ?? [] });
 const app = !inBrowser; // asks for a token, not a cookie
 
 export function AccountProvider({ children }: { children: ReactNode }) {
@@ -102,6 +105,17 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     setAccount(shown(await call<Account>('DELETE', `/v1/passkeys/${encodeURIComponent(id)}`)));
   }, []);
 
+  const makeToken = useCallback(async () => {
+    const { token, ...next } = await call<Account & { token: string }>('POST', '/v1/tokens', {});
+    const mine = shown(next);
+    setAccount(mine);
+    return { id: mine.tokens[mine.tokens.length - 1]?.id ?? '', token }; // the tokens come oldest first
+  }, []);
+
+  const removeToken = useCallback(async (id: string) => {
+    setAccount(shown(await call<Account>('DELETE', `/v1/tokens/${encodeURIComponent(id)}`)));
+  }, []);
+
   const signOut = useCallback(async () => {
     try {
       await call('DELETE', '/v1/session');
@@ -121,8 +135,22 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   }, [forget]);
 
   const value = useMemo<Accounts>(
-    () => ({ account, problem, signIn, join, enter: setAccount, signInWithPasskey, addPasskey, removePasskey, signOut, leave, lost }),
-    [account, problem, signIn, join, signInWithPasskey, addPasskey, removePasskey, signOut, leave, lost],
+    () => ({
+      account,
+      problem,
+      signIn,
+      join,
+      enter: setAccount,
+      signInWithPasskey,
+      addPasskey,
+      removePasskey,
+      makeToken,
+      removeToken,
+      signOut,
+      leave,
+      lost,
+    }),
+    [account, problem, signIn, join, signInWithPasskey, addPasskey, removePasskey, makeToken, removeToken, signOut, leave, lost],
   );
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }

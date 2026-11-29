@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""An MCP server over stdio: how other agents read Localhost and file a request.
+"""An MCP server: how other agents read Localhost and file a request.
 
     bin/mcp                                              newline-delimited JSON-RPC 2.0 on stdin and stdout
     docker exec -i localhost-agents bin/mcp              the same, on the server, inside the sandbox
+    https://<the site>/mcp                               over HTTP, through bin/front, with an agent token
 
-The app is one view of the files in the home; this is another, for the agents a person already has. Four tools:
+The app is one view of the files in the home; this is another, for the agents a person already has. Over stdio it
+sees every region; over HTTP, bin/front gives each call the user of the account whose token it is, and the tools see
+only the regions of that user, their picks and their requests. Four tools:
 
     monthly_picks      the picks of a month (the newest, unless one is named), with why each was chosen
     search_stays       the houses that passed every filter, by region, town, price, size and words
@@ -14,6 +17,7 @@ The app is one view of the files in the home; this is another, for the agents a 
 It answers from the same files and the same checks as everything else, so it never shows a house that the app would
 not, and a price is always the lowest the host states, or none. Standard library only."""
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -23,7 +27,8 @@ import lib  # noqa: E402
 import picks  # noqa: E402
 import property as schema  # noqa: E402
 
-PROTOCOL = "2025-06-18"
+PROTOCOL = "2025-06-18"  # what initialize says when the client asks for a version that is not one of these
+PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26")
 SERVER = {"name": "localhost", "version": "1.0.0"}
 
 TOOLS = [
@@ -66,22 +71,29 @@ def stay(slug, region, keys, body):
             "manager": keys["manager"], "booking_url": keys["booking_url"], "description": lib.section(body, "Description")}
 
 
-def monthly_picks(args):
+def monthly_picks(args, user=None):
+    folders = None if user is None else {folder.name for folder in lib.regions(user)}
+    if folders == set():
+        raise ValueError("no picks yet: no region is set up for this account")
+    if args.get("month") and not re.fullmatch(r"\d{4}-\d{2}", str(args["month"])):
+        raise ValueError(f"month is YYYY-MM, such as 2026-12, not {args['month']!r}")
     months = picks.months()
     path = picks.PICKS / f"{args['month']}.md" if args.get("month") else (months[-1] if months else None)
     if not path or not path.exists():
         raise ValueError(f"no picks for {args.get('month') or 'any month'} yet")
     keys, chosen = picks.load(path)
-    houses = {slug: stay(slug, *rest) for slug, *rest in picks.houses()}
+    if folders is not None:  # a month of picks is one file for every region
+        chosen = {slug: pick for slug, pick in chosen.items() if pick.get("region") in folders}
+    houses = {slug: stay(slug, *rest) for slug, *rest in picks.houses(user)}
     return {"month": keys.get("month"), "weekend": keys.get("weekend"), "sent": keys.get("sent"),
             "picks": [{**houses.get(slug, {"house": slug, "name": pick.get("name"), "town": pick.get("town"), "gone": "no longer in the index"}),
                        "why": pick.get("why"), "response": pick.get("response") or None} for slug, pick in chosen.items()]}
 
 
-def search_stays(args):
+def search_stays(args, user=None):
     words = str(args.get("words") or "").lower().split()
     rows = []
-    for slug, region, keys, body in picks.houses():
+    for slug, region, keys, body in picks.houses(user):
         row = stay(slug, region, keys, body)
         if (str(args.get("region") or "").lower() in row["region"].lower() and str(args.get("town") or "").lower() in row["town"].lower()
                 and (not args.get("max_price") or row["price_from"] is None or row["price_from"] <= int(args["max_price"]))
@@ -91,28 +103,35 @@ def search_stays(args):
     return {"count": len(rows), "stays": rows[:min(int(args.get("limit") or 20), 100)]}
 
 
-def request_booking(args):
-    request = bookings.create(args.get("house"), args.get("check_in"), args.get("check_out"), args.get("party"), args.get("note"))
+def request_booking(args, user=None):
+    request = bookings.create(args.get("house"), args.get("check_in"), args.get("check_out"), args.get("party"), args.get("note"), user=user)
     told = "The person was told by push" if request["notified"] == "push sent" else f"The person was not told ({request['notified']})"
     return {"request": request, "next": f"Nothing is booked. {told}. The booking is finished on the host's own site, at "
                                         f"{request['booking_url']}. Localhost never takes payment and holds no inventory."}
 
 
-def pending_requests(args):
-    rows = bookings.listing(args.get("status"), int(args.get("limit") or 20))
+def pending_requests(args, user=None):
+    rows = bookings.listing(args.get("status"), int(args.get("limit") or 20), user)
     return {"count": len(rows), "requests": rows}
 
 
 HANDLERS = {"monthly_picks": monthly_picks, "search_stays": search_stays, "request_booking": request_booking, "pending_requests": pending_requests}
 
 
-def handle(message):
-    """One JSON-RPC message in, one answer out, or None for a notification."""
+def handle(message, user=None):
+    """One JSON-RPC message in, one answer out, or None for a notification. With a user, the tools see only the regions
+    of that user; with none, every region."""
+    if not isinstance(message, dict):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "a message is a JSON object"}}
     method, ident, params = message.get("method"), message.get("id"), message.get("params") or {}
     answer = lambda result: {"jsonrpc": "2.0", "id": ident, "result": result}
     error = lambda code, text: {"jsonrpc": "2.0", "id": ident, "error": {"code": code, "message": text}}
+    if not isinstance(params, dict) or not isinstance(params.get("arguments") or {}, dict):
+        return error(-32602, "params, and the arguments of a tool, are JSON objects")
     if method == "initialize":
-        return answer({"protocolVersion": PROTOCOL, "capabilities": {"tools": {"listChanged": False}}, "serverInfo": SERVER})
+        asked = params.get("protocolVersion")
+        return answer({"protocolVersion": asked if asked in PROTOCOLS else PROTOCOL, "capabilities": {"tools": {"listChanged": False}},
+                       "serverInfo": SERVER})
     if method == "ping":
         return answer({})
     if method == "tools/list":
@@ -122,7 +141,7 @@ def handle(message):
         if not handler:
             return error(-32602, f"unknown tool {params.get('name')!r}")
         try:
-            payload, failed = handler(params.get("arguments") or {}), False
+            payload, failed = handler(params.get("arguments") or {}, user), False
         except (ValueError, SystemExit) as e:  # a refusal is an answer the caller can read and act on
             payload, failed = {"error": str(e)}, True
         return answer({"content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}], "isError": failed})

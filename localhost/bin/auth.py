@@ -7,8 +7,10 @@ email on the waitlist, and is told the same whether it was there or not. An invi
 names one, and its account reads that user's state; else the account gets a user of its own, which no region file
 names, so no agent works for it, until `bin/accounts link` gives it one. All of it is one SQLite file outside the repo,
 which the agents' container does not mount: $ACCOUNTS, or ~/.local/share/localhost/accounts.sqlite3. A password is kept
-as its scrypt hash, a session and an invite as the SHA-256 of their token, a passkey as its public key. Nothing sends
-mail, so an address is never checked, an invite goes out by hand, and a lost password is set again only with
+as its scrypt hash, a session, an invite and an agent token as the SHA-256 of their token, a passkey as its public key.
+An agent token lets another agent of the person, Claude or one of their own, use the picks through MCP (bin/front's
+/mcp): the account makes it in the app, sees it that once, and removes it there, and it works at /mcp and nowhere else.
+Nothing sends mail, so an address is never checked, an invite goes out by hand, and a lost password is set again only with
 `bin/accounts password`. Passkeys need py_webauthn; passwords need only the standard library."""
 import base64
 import hashlib
@@ -31,6 +33,7 @@ JOINS, ALL = 20, 1000  # new accounts in an hour, and accounts in all
 WAITS, LISTED = 100, 10_000  # emails put on the waitlist in an hour, and emails on it in all
 INVITE_DAYS = 14  # an invite not used in this many days is over
 DAYS = 90  # a session not used for this many days is over
+TOKENS = 10  # agent tokens of one account
 NAME = "Localhost"  # what the phone shows when it makes a passkey
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE, password TEXT NOT NULL,
@@ -41,6 +44,8 @@ CREATE TABLE IF NOT EXISTS passkeys (id TEXT PRIMARY KEY, account INTEGER NOT NU
     key BLOB NOT NULL, signs INTEGER NOT NULL, created REAL NOT NULL, used REAL);
 CREATE TABLE IF NOT EXISTS invites (token TEXT PRIMARY KEY, user TEXT, created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS waitlist (email TEXT PRIMARY KEY, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS tokens (id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE,
+    account INTEGER NOT NULL REFERENCES accounts ON DELETE CASCADE, created REAL NOT NULL, used REAL);
 """
 
 
@@ -233,7 +238,8 @@ class Accounts:
     def describe(self, account):
         """What the app shows of the account."""
         keys = self.sql("SELECT id, created, used FROM passkeys WHERE account = ? ORDER BY created", account["id"])
-        return {"email": account["email"], "passkeys": [dict(key) for key in keys]}
+        tokens = self.sql("SELECT id, created, used FROM tokens WHERE account = ? ORDER BY created", account["id"])
+        return {"email": account["email"], "passkeys": [dict(key) for key in keys], "tokens": [dict(made) for made in tokens]}
 
     def remove(self, account):
         """The account, its sessions and its passkeys, gone."""
@@ -301,6 +307,32 @@ class Accounts:
     def remove_passkey(self, account, name):
         if not self.sql("DELETE FROM passkeys WHERE id = ? AND account = ? RETURNING id", name, account["id"]):
             raise Refused(404, "No such passkey.")
+
+    def make_token(self, account):
+        """A new agent token of the account, for /mcp. It is shown this once: only its SHA-256 is kept."""
+        token = "lh_" + secrets.token_urlsafe(24)
+        with self.lock:
+            if self.sql("SELECT count(*) FROM tokens WHERE account = ?", account["id"])[0][0] >= TOKENS:
+                raise Refused(409, f"An account has at most {TOKENS} tokens. Remove one first.")
+            self.sql("INSERT INTO tokens VALUES (?, ?, ?, ?, NULL)", secrets.token_hex(6), digest(token), account["id"], time.time())
+        return token
+
+    def agent(self, token):
+        """The account whose agent token this is, or None. A session's token is not one, nor is an agent token a session."""
+        if not str(token or "").startswith("lh_"):
+            return None
+        found = self.sql("SELECT accounts.*, tokens.used FROM tokens JOIN accounts ON accounts.id = tokens.account WHERE token = ?",
+                         digest(token))
+        if not found:
+            return None
+        now = time.time()
+        if not found[0]["used"] or now - found[0]["used"] > 3600:
+            self.sql("UPDATE tokens SET used = ? WHERE token = ?", now, digest(token))
+        return found[0]
+
+    def remove_token(self, account, name):
+        if not self.sql("DELETE FROM tokens WHERE id = ? AND account = ? RETURNING id", name, account["id"]):
+            raise Refused(404, "No such token.")
 
     def sign_in_options(self):
         """(ticket, the options of navigator.credentials.get), for any passkey made here."""

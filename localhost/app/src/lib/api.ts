@@ -8,6 +8,9 @@ export const inBrowser = Platform.OS === 'web';
 const KEPT = 'session'; // its name in the keychain
 let token: string | null = null;
 
+/** The address of bin/front: an agent that speaks MCP is given it, with /mcp after it. */
+export const site = () => API || (inBrowser && typeof window !== 'undefined' ? window.location.origin : '');
+
 /** What the server said no to, and its status: 401 is a session that is over. */
 export class Refused extends Error {
   constructor(

@@ -5,7 +5,6 @@ import { router } from 'expo-router';
 import { useEffect } from 'react';
 import { Platform } from 'react-native';
 
-import { canWrite } from './state';
 import { useStore } from './store';
 
 if (Platform.OS !== 'web') {
@@ -13,6 +12,11 @@ if (Platform.OS !== 'web') {
     handleNotification: async () => ({ shouldShowBanner: true, shouldShowList: true, shouldPlaySound: false, shouldSetBadge: false }),
   });
 }
+
+let mine = ''; // this phone's token, once it is known
+
+/** This phone's push token, or '' when it has none or it is not known yet. */
+export const thisPhonesToken = () => mine;
 
 /** The Expo push token of this phone, or '' when there is none: the web, a simulator, or a person who said no. */
 async function pushToken() {
@@ -24,15 +28,22 @@ async function pushToken() {
   if (status !== 'granted') ({ status } = await Notifications.requestPermissionsAsync());
   if (status !== 'granted') return '';
   const projectId = Constants.expoConfig?.extra?.eas?.projectId ?? Constants.easConfig?.projectId;
-  return (await Notifications.getExpoPushTokenAsync(projectId ? { projectId } : undefined)).data;
+  mine = (await Notifications.getExpoPushTokenAsync(projectId ? { projectId } : undefined)).data;
+  return mine;
 }
 
-/** Write this phone's push token into the app's part of the state, where the picks agent reads it, and open Picks on a tap. */
-export function usePush() {
+/** Write this phone's push token into the app's part of the state of the account that is signed in, where its picks
+ *  agent reads it, and open Picks on a tap. */
+export function Push() {
+  usePush();
+  return null;
+}
+
+function usePush() {
   const { loaded, state, setPushToken } = useStore();
   const known = state.client?.push_token;
   useEffect(() => {
-    if (!loaded || !canWrite) return; // a copy that reads only could not save the token
+    if (!loaded) return;
     pushToken().then(
       (token) => token && token !== known && setPushToken(token),
       () => {}, // no token is no push, and the app works without it

@@ -1,10 +1,12 @@
 #!/bin/sh
 # Put all of Localhost on this one server: the agents, `mote serve`, the front and the web build, behind HTTPS.
 #
-#   sudo deploy/setup.sh <domain> [time zone]        sudo deploy/setup.sh iocaihost.com America/New_York
+#   sudo deploy/setup.sh <domain> [time zone] [site]   sudo deploy/setup.sh iocaihost.com America/New_York
 #
 # Run it on Ubuntu 24.04, from a clone of this repository, after the domain points at the server. It is safe to
 # run again: after a `git pull` it builds again and restarts, and it never replaces a key that is already there.
+# The site is the address people open, https://<domain> unless a proxy in front of the domain gives another one.
+# Passkeys are bound to it. It is kept, so a later run without it keeps the site it had.
 #
 # What runs afterwards, each restarted by systemd when it stops:
 #   localhost-agents   the sandbox container: one tick a minute, under the cost cap
@@ -16,15 +18,20 @@
 # The keys stay on this server, in files that only root reads:
 #   sandbox/.env                 ANTHROPIC_API_KEY, SEARCH_API_KEY, GOOGLE_PLACES_KEY: you fill these in. For Claude
 #                                on Amazon Bedrock, leave ANTHROPIC_API_KEY empty and set BEDROCK_REGION=us-east-2
-#   /etc/localhost/serve.env     APP_KEY and MOTE_KEY, made here
+#   /etc/localhost/serve.env     MOTE_KEY, made here
 #   /etc/localhost/agents.env    the cost cap of one tick, and the time zone of the calendar
 #   /etc/localhost/model.env     with Bedrock, the token and the address of localhost-model for the agents, made here
+# The accounts are in /var/lib/localhost/accounts.sqlite3, which only the owner of the repository reads: each with
+# its password, hashed with scrypt, its passkeys, and its sessions, kept as their SHA-256.
 set -eu
 
 [ "$(id -u)" = 0 ] || { echo "run it with sudo" >&2; exit 1; }
-DOMAIN="${1:?usage: sudo deploy/setup.sh <domain> [time zone]}"
+DOMAIN="${1:?usage: sudo deploy/setup.sh <domain> [time zone] [site]}"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 ZONE="${2:-$(cat /etc/timezone 2>/dev/null || echo UTC)}"
+SITE="${3:-$(cat /etc/localhost/site 2>/dev/null || echo "https://$DOMAIN")}"
+case "$SITE" in http://*|https://*) HOSTPORT="${SITE#*://}" ;; *) HOSTPORT="" ;; esac
+case "$HOSTPORT" in ""|*[!A-Za-z0-9.:-]*) echo "the site is an address like https://example.com, with no path: $SITE" >&2; exit 1 ;; esac
 OWNER="$(stat -c '%u:%g' "$REPO")"
 [ "${OWNER%%:*}" != 0 ] || { echo "the repository belongs to root: clone it as an ordinary user, so the agents do not run as root" >&2; exit 1; }
 [ -e "/usr/share/zoneinfo/$ZONE" ] || { echo "no such time zone: $ZONE" >&2; exit 1; }
@@ -53,25 +60,27 @@ systemctl enable --now docker >/dev/null 2>&1 || true
 
 echo "2/6 keys"
 install -d -m 700 /etc/localhost
-[ -s /etc/localhost/serve.env ] || printf 'APP_KEY=%s\nMOTE_KEY=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" > /etc/localhost/serve.env
-rm -f /etc/localhost/site-password  # from when the site asked for a password: anyone may read it now
+[ -s /etc/localhost/serve.env ] || printf 'MOTE_KEY=%s\n' "$(openssl rand -hex 24)" > /etc/localhost/serve.env
+# From before the accounts: the one key of the phone app, and the one password of the site.
+sed -i '/^APP_KEY=/d' /etc/localhost/serve.env
+rm -f /etc/localhost/site-password
+printf '%s\n' "$SITE" > /etc/localhost/site
+install -d -m 700 -o "${OWNER%%:*}" -g "${OWNER##*:}" /var/lib/localhost
 [ -s /etc/localhost/agents.env ] || printf 'LOCALHOST_COST_CAP=2.00\n' > /etc/localhost/agents.env
 sed -i '/^TZ=/d' /etc/localhost/agents.env
 printf 'TZ=%s\n' "$ZONE" >> /etc/localhost/agents.env
 [ -e sandbox/.env ] || printf 'ANTHROPIC_API_KEY=\nSEARCH_API_KEY=\nGOOGLE_PLACES_KEY=\nBEDROCK_REGION=\n' > sandbox/.env
 chown root:root sandbox/.env
 chmod 600 sandbox/.env /etc/localhost/serve.env /etc/localhost/agents.env
-# The user whose picks the app shows is the one the region file names. Nothing here names a person.
+# The agents pick for the user a region file names. An account sees those picks once it is linked to that user.
 USER_NAME="$(sed -n 's/^user:[[:space:]]*//p' home/regions/*/region.md | head -1)"
-[ -n "$USER_NAME" ] || { echo "no region file names a user" >&2; exit 1; }
 
 echo "3/6 the image of the agents"
 docker build -q -t localhost-agents sandbox >/dev/null
 
 echo "4/6 the web build"
-# It has no app key: anyone may load it, and it only reads. The key is for the phone app, which writes.
-docker run --rm --user "$OWNER" -e HOME=/tmp -e CI=1 -e EXPO_NO_TELEMETRY=1 \
-  -e EXPO_PUBLIC_API_URL= -e EXPO_PUBLIC_APP_KEY= -e EXPO_PUBLIC_USER="$USER_NAME" \
+# It holds no key and names no user: people sign in, and the front gives each account its own state.
+docker run --rm --user "$OWNER" -e HOME=/tmp -e CI=1 -e EXPO_NO_TELEMETRY=1 -e EXPO_PUBLIC_API_URL= \
   -v "$REPO/app":/app -w /app node:22-slim \
   sh -c 'npm ci --silent --no-audit --no-fund && npx expo export --platform web >/dev/null'
 install -d -o "${OWNER%%:*}" -g "${OWNER##*:}" home/sessions home/logs
@@ -95,7 +104,7 @@ RestartSec=30
 [Install]
 WantedBy=multi-user.target
 UNIT
-# The server of the app can read the repository and write only the sessions, where the state is.
+# The server of the app can read the repository and write only the sessions, where the state is, and the accounts.
 cat > /etc/systemd/system/localhost-serve.service <<UNIT
 [Unit]
 Description=Localhost: mote serve and the front of the app
@@ -105,9 +114,9 @@ Requires=docker.service
 [Service]
 ExecStartPre=-/usr/bin/docker stop localhost-serve
 ExecStart=/usr/bin/docker run --rm --name localhost-serve --env-file /etc/localhost/serve.env \\
-  -e FRONT_HOST=0.0.0.0 --user $OWNER -p 127.0.0.1:8080:8080 \\
+  -e FRONT_HOST=0.0.0.0 -e SITE=$SITE -e ACCOUNTS=/data/accounts.sqlite3 --user $OWNER -p 127.0.0.1:8080:8080 \\
   --cap-drop ALL --security-opt no-new-privileges \\
-  -v $REPO:/repo:ro -v $REPO/home/sessions:/repo/home/sessions \\
+  -v $REPO:/repo:ro -v $REPO/home/sessions:/repo/home/sessions -v /var/lib/localhost:/data \\
   localhost-agents sandbox/serve 8080
 ExecStop=/usr/bin/docker stop localhost-serve
 Restart=always
@@ -150,8 +159,8 @@ else
 fi
 
 echo "6/6 HTTPS"
-# Anyone may read the site, with no password: bin/front gives a reader without the app key the picks and what was
-# chosen, and nothing of what the agent does. Every write needs the key, which only the phone app has.
+# Anyone may load the site, and must sign in to see anything: bin/front gives each account its own picks and what it
+# chose, and nothing of what the agents do.
 cat > /etc/caddy/Caddyfile <<CADDY
 $DOMAIN {
 	encode gzip
@@ -186,12 +195,14 @@ fi
 
 cat <<DONE
 
-Localhost is on https://$DOMAIN
-  the site             anyone may read it; writes need the app key
+Localhost is on $SITE
+  the site             people sign up there, with an email and a password, and add a passkey
   the agents           $AGENTS
   the model            $MODEL
-  the phone app        EXPO_PUBLIC_API_URL=https://$DOMAIN  EXPO_PUBLIC_USER=$USER_NAME
-                       EXPO_PUBLIC_APP_KEY is APP_KEY in /etc/localhost/serve.env
+  the picks            an account sees the picks of the user it is linked to:
+                       sudo docker exec localhost-serve bin/accounts link <email> ${USER_NAME:-<the user of a region file>}
+  the accounts         sudo docker exec localhost-serve bin/accounts list
+  the phone app        EXPO_PUBLIC_API_URL=$SITE
   what happened        journalctl -u localhost-agents -f, and $REPO/home/logs/runs.jsonl
   crawl now            sudo docker exec -e LOCALHOST_EVENT=crawl localhost-agents home/skills/localhost/crawl.py
 DONE

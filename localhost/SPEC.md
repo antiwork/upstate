@@ -22,11 +22,11 @@ Name: Localhost. Domain: iocaihost.com, which reads as "localhost" when the i's 
 
 | In version 1 | Not in version 1 |
 | --- | --- |
-| One user, no sign-in | Accounts, auth, multiple users, a database |
+| Accounts: email and password, passkeys; each sees only its own picks | Mail: address checks, password resets |
 | One region, defined as a folder | Open-ended search across the whole web |
 | Regional index of direct-booking stays | Host accounts, listings or onboarding |
 | Three monthly picks with push delivery | Payments, booking or calendar sync |
-| Three screens: Picks, Property, Saved | Reviews, messaging, maps |
+| Three screens: Picks, Property, Saved, behind sign-in, and an Account page | Reviews, messaging, maps |
 | Feedback that shapes the next picks | Subscriptions or referral deals |
 | Only houses that are not listed on Airbnb | Fetching or scraping Airbnb pages |
 
@@ -67,7 +67,7 @@ Less is more. The agent sends up to three picks, and fewer when fewer clear the 
 - **App:** Expo with Expo Router, one codebase for iOS, Android and the web build at iocaihost.com.
 - **Agent harness:** slavingia/mote, with one home for the whole product. Each agent is a calendar event started by cron.
 - **Storage:** plain files in the mote home, under git. No database and no embeddings; search is mote recall.
-- **Structured output:** mote's state. Picks are the display, one key per property. Feedback is the client part, which starts no turn and costs no tokens. The app reads and writes both through mote serve; a backend goes in front at the second user, because mote serve has one key. Anyone may read the picks and what was chosen; only the phone app, with the app key, writes.
+- **Structured output:** mote's state. Picks are the display, one key per property. Feedback is the client part, which starts no turn and costs no tokens. The app reads and writes both through a front before mote serve, because mote serve has one key: people sign in to the front, and it gives each account a session of its own, so each reads and writes only its own state.
 - **Models:** Claude. A small, fast model for extraction, which is most of the volume, and a stronger one for picks, where taste is the product.
 - **External services:** a web search API, Google Places, Expo push notifications.
 - **Sandbox:** the crawl runs in a container that holds only the search and Places keys, because mote runs every command and crawled pages can carry instructions.

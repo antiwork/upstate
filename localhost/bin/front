@@ -1,118 +1,242 @@
 #!/usr/bin/env python3
-"""The front of the app: one small server that serves the web build and passes the state on to `mote serve`.
+"""The front of the app: one small server that serves the web build, signs people in, and passes each account's own
+state on to `mote serve`.
 
-    APP_KEY=<what the phone app sends> MOTE_KEY=<the key of mote serve> bin/front [port]
+    MOTE_KEY=<the key of mote serve> SITE=<the address people open, https://...> bin/front [port]
 
-The app, on the web and on a phone, talks only to this. Anyone may read, without a key, what the app shows: the picks,
-and of the app's part of the state what was chosen and said (GET /v1/state). The rest of the state, what the agent does
-and the phone's push token, and every write of the app's part (PATCH /v1/state) need APP_KEY, which only the phone app
-holds: the web build has none, and reads only. A prompt to the agent (/v1/chat/completions) is never passed on, because
-the key in an app can be read by whoever has the app, and mote runs every command. The key of mote stays here.
-Standard library only."""
-import hmac
+The app, on the web and on a phone, talks only to this. An account is an email and a password, and in a browser a
+passkey as well (bin/auth.py keeps them). Signed in, an account reads and writes the state of its own user and of no
+other (GET and PATCH /v1/state): the user is the account's, never one that a request names, and of the state it gets
+only what the app shows, `display` and `client`. A browser keeps its session in a cookie that the page cannot read; the
+phone app sends its session as a bearer token. A write must be JSON, and from SITE or this host when it says where it
+is from. A prompt to the agent (/v1/chat/completions) is never passed on, because mote runs every command. The key of
+mote stays here. The standard library, and py_webauthn for passkeys."""
+import http.cookies
 import json
+import math
 import os
 import sys
 import threading
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import auth  # noqa: E402
+from auth import Refused  # noqa: E402
+
 DIST = Path(os.environ.get("APP_DIST") or Path(__file__).resolve().parent.parent / "app" / "dist").resolve()
 MOTE = os.environ.get("MOTE_URL", "http://127.0.0.1:8642")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".json": "application/json",
          ".png": "image/png", ".jpg": "image/jpeg", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".ttf": "font/ttf",
          ".woff2": "font/woff2", ".map": "application/json", ".webmanifest": "application/manifest+json"}
-
-
-SHOWN = ("responses", "verdicts")  # what a reader without the key sees of the app's part: not the push token
-READERS = threading.BoundedSemaphore(100)  # readers without the key at one time; one more is told to come back later
-SHARED, SHARING = {}, threading.Lock()  # the newest state of each user as those readers see it, a second old at most
+COOKIE, AGE = "__Host-session", 400 * 86400  # the longest a browser keeps a cookie; the session itself ends after auth.DAYS unused
+SHOWN = ("at", "display", "client")  # of the state, what an account gets: not what the agent did
+READERS = threading.BoundedSemaphore(100)  # reads at one time, most of them waiting for a change; one more comes back later
 
 
 def mote(method, path, body=None):
-    """(status, body) of `mote serve`, asked with its key."""
+    """(status, body) of `mote serve`, asked with its key, with only SHOWN of the state."""
     request = urllib.request.Request(MOTE + path, body, {"Authorization": f"Bearer {os.environ['MOTE_KEY']}", "Content-Type": "application/json"},
                                      method=method)
     try:
         with urllib.request.urlopen(request, timeout=70) as r:
-            return r.status, r.read()
+            status, answer = r.status, r.read()
     except urllib.error.HTTPError as e:
-        return e.code, e.read()
+        status, answer = e.code, e.read()
     except OSError:
-        return 502, b'{"error": "the agent is not reachable"}'
-
-
-def public(user):
-    """(status, body, at) of the state of `user` as a reader without the key sees it: `display`, which has the picks,
-    and of `client` only SHOWN. Mote is asked at most once a second for each user, however many read."""
-    with SHARING:
-        now = time.monotonic()
-        for name in [name for name, kept in SHARED.items() if now - kept[0] >= 1]:
-            del SHARED[name]
-        if user not in SHARED:
-            status, body = mote("GET", "/v1/state?" + urllib.parse.urlencode({"user": user}))
-            whole = {}
-            if status == 200:
-                try:
-                    whole = json.loads(body)
-                    client = {k: v for k, v in (whole.get("client") or {}).items() if k in SHOWN}
-                    body = json.dumps({k: v for k, v in {"at": whole.get("at"), "display": whole.get("display"), "client": client}.items() if v}).encode()
-                except (ValueError, AttributeError):
-                    status, body, whole = 502, b'{"error": "the agent gave no state"}', {}
-            SHARED[user] = (now, status, body, whole.get("at"))
-        return SHARED[user][1:]
+        return 502, b'{"error": "The agent is not reachable."}'
+    if status == 401:  # mote refused the key of this front, which is not the person's to fix by signing in again
+        return 502, b'{"error": "The agent refused the key of the front."}'
+    if status == 200:
+        try:
+            whole = json.loads(answer)
+            answer = json.dumps({k: whole[k] for k in SHOWN if k in whole}).encode()
+        except (ValueError, TypeError):
+            return 502, b'{"error": "The agent answered something else than a state."}'
+    return status, answer
 
 
 class Front(BaseHTTPRequestHandler):
-    def answer(self, status, body, kind="application/json", cache="no-store", later=None):
+    accounts = None  # an auth.Accounts, which main makes
+
+    def answer(self, status, body, kind="application/json", cache="no-store", later=None, cookie=None):
         self.send_response(status)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
         if later:
             self.send_header("Retry-After", later)
+        if cookie is not None:
+            self.send_header("Set-Cookie", f"{COOKIE}={cookie}; Path=/; Max-Age={AGE if cookie else 0}; HttpOnly; Secure; SameSite=Lax")
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
 
-    def state(self):
-        given = self.headers.get("Authorization")
-        if given is None and self.command in ("GET", "HEAD"):
-            return self.read()
-        if not hmac.compare_digest((given or "").removeprefix("Bearer ").encode(), os.environ["APP_KEY"].encode()):
-            return self.answer(401, b'{"error": "wrong or missing key"}')
-        size = int(self.headers.get("Content-Length") or 0)
-        if size > 100_000:
-            return self.answer(413, b'{"error": "too large"}')
-        writes = self.command == "PATCH"
-        return self.answer(*mote("PATCH" if writes else "GET", self.path, self.rfile.read(size) if writes else None))
+    def give(self, status, value, cookie=None):
+        return self.answer(status, json.dumps(value).encode(), cookie=cookie)
 
-    def read(self):
-        """GET /v1/state?user=... without a key. With `at` and `wait`, as mote has them, the answer comes when the state
-        is another one, or the time is up. Only these three go on: a session named by its id is not for the public."""
+    def route(self):
+        path = urllib.parse.urlsplit(self.path).path.rstrip("/")
+        try:
+            if path == "/v1/state" and self.command in ("GET", "HEAD", "PATCH"):
+                return self.state()
+            if path.startswith("/v1/passkeys/") and path != "/v1/passkeys/challenge" and self.command == "DELETE":
+                return self.unkey(urllib.parse.unquote(path.removeprefix("/v1/passkeys/")))
+            if (self.command, path) in API:
+                return API[self.command, path](self)
+            if self.command in ("GET", "HEAD") and not path.startswith("/v1/"):
+                return self.file()
+            return self.give(404, {"error": "not found"})
+        except Refused as e:
+            return self.give(e.status, {"error": str(e)})
+
+    do_GET = do_HEAD = do_POST = do_PATCH = do_DELETE = route
+
+    def token(self):
+        given = self.headers.get("Authorization", "")
+        if given.startswith("Bearer "):
+            return given.removeprefix("Bearer ").strip()
+        jar = http.cookies.SimpleCookie()
+        try:
+            jar.load(self.headers.get("Cookie", ""))
+        except http.cookies.CookieError:
+            return ""
+        return jar[COOKIE].value if COOKIE in jar else ""
+
+    def account(self):
+        found = self.accounts.signed_in(self.token())
+        if not found:
+            raise Refused(401, "Sign in first.")
+        return found
+
+    def body(self):
+        """The body of a write, which is JSON, from SITE or from this host when the browser says where it is from: a
+        page of another site cannot sign anyone in or out, or write in their name."""
+        if self.command in ("POST", "PATCH") and self.headers.get_content_type() != "application/json":
+            raise Refused(415, "Send JSON, as application/json.")
+        origin = self.headers.get("Origin")
+        if origin is not None and origin != self.accounts.origin and urllib.parse.urlsplit(origin).netloc != self.headers.get("Host"):
+            raise Refused(403, "Not from this site.")
+        try:
+            size = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise Refused(400, "Content-Length is a number.") from None
+        if size > 100_000:
+            raise Refused(413, "Too large.")
+        return self.rfile.read(size) if size > 0 else b""
+
+    def fields(self):
+        try:
+            given = json.loads(self.body() or b"{}")
+        except (ValueError, RecursionError):
+            raise Refused(400, "The body is not JSON.") from None
+        if not isinstance(given, dict):
+            raise Refused(400, "The body is a JSON object.")
+        return given
+
+    def here(self):
+        """Passkeys are made for SITE alone, and work only there."""
+        if self.headers.get("Origin") != self.accounts.origin:
+            raise Refused(400, f"Passkeys work at {self.accounts.origin}.")
+
+    def state(self):
+        """GET and PATCH /v1/state of the account's own user. With `at` and `wait`, as mote has them, a GET is answered
+        when the state is another one, or the time is up; nothing else of the query goes on."""
+        account = self.account()
+        user = urllib.parse.urlencode({"user": account["user"]})
+        if self.command == "PATCH":
+            return self.answer(*mote("PATCH", f"/v1/state?{user}", self.body()))
         ask = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
         try:
             at = float(ask["at"]) if "at" in ask else None
             wait = float(ask.get("wait") or 0)
         except ValueError:
-            return self.answer(400, b'{"error": "at and wait are numbers"}')
-        if not ask.get("user"):
-            return self.answer(404, b'{"error": "GET /v1/state?user=..."}')
+            raise Refused(400, "at and wait are numbers.") from None
+        if not math.isfinite(wait) or (at is not None and not math.isfinite(at)):
+            raise Refused(400, "at and wait are numbers.")  # NaN would never be the time that is up
+        if at is not None:
+            user += "&" + urllib.parse.urlencode({"at": at, "wait": max(0.0, min(wait, 60.0))})
         if not READERS.acquire(blocking=False):
-            return self.answer(503, b'{"error": "too many readers at once"}', later="5")
+            return self.answer(503, b'{"error": "Too many at once. Try again in a moment."}', later="5")
         try:
-            until = time.monotonic() + (min(wait, 60) if wait > 0 else 0)  # not NaN, which would wait forever
-            while True:
-                status, body, now = public(ask["user"])
-                if at is None or now != at or time.monotonic() >= until:
-                    return self.answer(status, body)
-                time.sleep(1)
+            return self.answer(*mote("GET", f"/v1/state?{user}"))
         finally:
             READERS.release()
+
+    def signed(self, account, given, status=200):
+        """Signed in: a browser gets a cookie that its pages cannot read, and the phone app, which asks with `app`, the
+        token, for its keychain."""
+        token = self.accounts.open(account)
+        shown = self.accounts.describe(account)
+        if given.get("app") is True:
+            return self.give(status, {**shown, "token": token})
+        return self.give(status, shown, cookie=token)
+
+    def join(self):  # POST /v1/account
+        given = self.fields()
+        return self.signed(self.accounts.join(str(given.get("email") or ""), str(given.get("password") or "")), given, 201)
+
+    def sign_in(self):  # POST /v1/session
+        given = self.fields()
+        return self.signed(self.accounts.check(str(given.get("email") or ""), str(given.get("password") or "")), given)
+
+    def challenge(self):  # POST /v1/session/challenge: the first half of signing in with a passkey
+        self.fields()
+        self.here()
+        ticket, options = self.accounts.sign_in_options()
+        return self.give(200, {"ticket": ticket, "options": options})
+
+    def sign_in_with_passkey(self):  # POST /v1/session/passkey
+        given = self.fields()
+        self.here()
+        return self.signed(self.accounts.passkey(given.get("ticket"), given.get("credential")), given)
+
+    def sign_out(self):  # DELETE /v1/session
+        self.body()
+        self.accounts.close(self.token())
+        return self.give(200, {}, cookie="")
+
+    def me(self):  # GET /v1/account
+        return self.give(200, self.accounts.describe(self.account()))
+
+    def leave(self):  # DELETE /v1/account: the account, and what it wrote in a state of its own
+        self.body()
+        account = self.account()
+        if account["user"].startswith("a-"):  # made at sign-up; a user that a region names is the region's, and stays
+            user = urllib.parse.urlencode({"user": account["user"]})
+            status, _ = mote("GET", f"/v1/state?{user}")
+            if status == 200:
+                status, _ = mote("PATCH", f"/v1/state?{user}", b'{"client": null}')
+            if status not in (200, 404):
+                raise Refused(502, "The agent is not reachable, so nothing was deleted. Try again.")
+        self.accounts.remove(account)
+        return self.give(200, {}, cookie="")
+
+    def key_options(self):  # POST /v1/passkeys/challenge: the first half of adding a passkey
+        self.fields()
+        account = self.account()
+        self.here()
+        ticket, options = self.accounts.passkey_options(account)
+        return self.give(200, {"ticket": ticket, "options": options})
+
+    def add_key(self):  # POST /v1/passkeys
+        given = self.fields()
+        account = self.account()
+        self.here()
+        self.accounts.add_passkey(account, given.get("ticket"), given.get("credential"))
+        return self.give(201, self.accounts.describe(account))
+
+    def unkey(self, name):  # DELETE /v1/passkeys/<id>
+        self.body()
+        account = self.account()
+        self.accounts.remove_passkey(account, name)
+        return self.give(200, self.accounts.describe(account))
 
     def file(self):
         path = (DIST / self.path.split("?")[0].lstrip("/")).resolve()
@@ -125,25 +249,24 @@ class Front(BaseHTTPRequestHandler):
                                    "public, max-age=31536000, immutable" if hashed else "no-cache")
         return self.answer(404, b"the web build is not here: run `npm run build` in app/", "text/plain")
 
-    def do_GET(self):
-        return self.state() if self.path.split("?")[0].rstrip("/") == "/v1/state" else self.file()
-
-    def do_PATCH(self):
-        return self.state() if self.path.split("?")[0].rstrip("/") == "/v1/state" else self.answer(404, b'{"error": "not found"}')
-
-    do_HEAD = do_GET
-
     def log_message(self, *args):
         pass
 
 
+API = {("POST", "/v1/account"): Front.join, ("GET", "/v1/account"): Front.me, ("DELETE", "/v1/account"): Front.leave,
+       ("POST", "/v1/session"): Front.sign_in, ("DELETE", "/v1/session"): Front.sign_out,
+       ("POST", "/v1/session/challenge"): Front.challenge, ("POST", "/v1/session/passkey"): Front.sign_in_with_passkey,
+       ("POST", "/v1/passkeys/challenge"): Front.key_options, ("POST", "/v1/passkeys"): Front.add_key}
+
+
 def main(argv):
-    for name in ("APP_KEY", "MOTE_KEY"):
-        if len(os.environ.get(name, "")) < 16:
-            print(f"{name} is not set to 16 characters or more", file=sys.stderr)
-            return 2
+    if len(os.environ.get("MOTE_KEY", "")) < 16:
+        print("MOTE_KEY is not set to 16 characters or more", file=sys.stderr)
+        return 2
     port = int(argv[0]) if argv else 8080
-    print(f"http://127.0.0.1:{port}  (web build: {DIST}, agent: {MOTE})", flush=True)  # a pipe holds it until exit
+    site = os.environ.get("SITE") or f"http://localhost:{port}"
+    Front.accounts = auth.Accounts(auth.STORE, site)
+    print(f"http://127.0.0.1:{port}  (web build: {DIST}, agent: {MOTE}, site: {site}, accounts: {auth.STORE})", flush=True)  # a pipe holds it until exit
     ThreadingHTTPServer((os.environ.get("FRONT_HOST", "127.0.0.1"), port), Front).serve_forever()
 
 

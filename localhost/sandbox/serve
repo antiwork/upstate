@@ -1,14 +1,14 @@
 #!/bin/sh
 # Serve the app: the web build and the state of the mote home, on one address.
 #
-#   APP_KEY=<what the app sends> MOTE_KEY=<16 characters or more> sandbox/serve [port]
+#   MOTE_KEY=<16 characters or more> SITE=<the address people open> ACCOUNTS=<a file outside the repo> sandbox/serve [port]
 #
 # It starts `mote serve` on 127.0.0.1:8642 with no key of the crawl in its environment, and bin/front in front of
-# it, which serves app/dist and passes only /v1/state on. Put TLS in front of the port it prints.
+# it, which serves app/dist, signs people in, and passes on only each account's own /v1/state. Put TLS in front of
+# the port it prints.
 set -eu
 cd "$(dirname "$0")/.."
 : "${MOTE_KEY:?set MOTE_KEY to 16 characters or more}"
-: "${APP_KEY:?set APP_KEY to 16 characters or more}"
 env -u SEARCH_API_KEY -u GOOGLE_PLACES_KEY MOTE_HOME="$PWD/home" MOTE_KEY="$MOTE_KEY" mote serve 127.0.0.1:8642 &
 trap 'kill $!' EXIT
 exec bin/front "${1:-8080}"

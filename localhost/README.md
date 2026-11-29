@@ -31,12 +31,13 @@ The houses and the pictures of them are made up: drawings stand in for photograp
 | `home/calendar/` | The five events: `crawl`, `extract`, `verify`, `picks`, `feedback` |
 | `home/skills/localhost/` | The skill the agents read, and the scripts that do what must be the same every time |
 | `bin/tick` | Runs the events that are due, under a cost cap |
-| `bin/front` | Serves the web build and passes the app's reads and writes of the state to `mote serve` |
+| `bin/front` | Serves the web build, signs people in, and passes each account's reads and writes of its own state to `mote serve` |
+| `bin/auth.py`, `bin/accounts` | The accounts: email and password, passkeys and sessions, in one SQLite file. `bin/accounts` lists them, links one to the user of a region, sets a password and deletes one |
 | `bin/mcp` | An MCP server for other agents: read the picks, search the houses, file a booking request |
 | `sandbox/` | The container the agents run in, and how to start it |
 | `deploy/` | One AWS server for all of it: a CloudFormation template, a setup script, and the relay to Claude on Amazon Bedrock |
-| `app/` | The Expo app: Picks, Property, Saved |
-| `tests/` | 57 tests, with no network and no model |
+| `app/` | The Expo app: sign-in, Picks, Property, Saved, Account |
+| `tests/` | 58 tests, with no network and no model |
 
 ## How a month runs
 
@@ -50,7 +51,7 @@ The houses and the pictures of them are made up: drawings stand in for photograp
 
 ## Run it on one AWS server
 
-Everything runs on one EC2 instance: the agents in their sandbox container, `mote serve` and the front in a second container, and Caddy for HTTPS. There is no load balancer and no database. The data is the `home/` folder of the clone on that server.
+Everything runs on one EC2 instance: the agents in their sandbox container, `mote serve` and the front in a second container, and Caddy for HTTPS. There is no load balancer. The data is the `home/` folder of the clone on that server, and the accounts are one SQLite file beside it, `/var/lib/localhost/accounts.sqlite3`.
 
 You need an AWS account, the domain, and three keys: an Anthropic API key, a [Brave Search](https://brave.com/search/api/) key and a Google Places (New) key. If the account has Claude on Amazon Bedrock, the server's role can take the place of the Anthropic key (step 2).
 
@@ -83,14 +84,15 @@ npx wrangler deploy
 printf https://203-0-113-7.sslip.io | npx wrangler secret put ORIGIN
 ```
 
-`wrangler.toml` is set for iocaihost.com. The deploy gives the domain the Worker's DNS record, so the domain must have no record of its own first: Cloudflare replaces one only for a login that may edit DNS, which wrangler's login may not. The Worker passes each request on and caches nothing, since what the phone app reads with its key is more than anyone else may see.
+`wrangler.toml` is set for iocaihost.com. The deploy gives the domain the Worker's DNS record, so the domain must have no record of its own first: Cloudflare replaces one only for a login that may edit DNS, which wrangler's login may not. The Worker passes each request on, cookies included, and caches nothing, since each account's state is its own. Passkeys belong to the domain people open, so run the setup with it as the third argument: `sudo deploy/setup.sh 203-0-113-7.sslip.io America/New_York https://iocaihost.com`.
 
 **3. Later.** To update, `git pull` and run the setup again; it keeps every key. `/etc/localhost/agents.env` has `LOCALHOST_COST_CAP`, the most one tick may spend in dollars (2.00 to start). `bin/tick` refuses to run without it and stops the run when it is passed; the prices it counts with are in `bin/prices.json`.
 
 What the setup does about access:
 
-- **Anyone may read the site, and only the phone app writes.** The web build has no key: it shows the picks and what was chosen, with nothing to tap. A reader without the key gets that much of the state, and nothing of what the agent does nor the phone's push token. Every write needs the app key, which only the phone app has. A booking shows too, and the picks say where a person will be on which weekend.
-- **The app's server cannot change the product.** Its container gets the repository read-only and can write only `home/sessions`, where the state is. It holds no key of the crawl.
+- **Each person signs in, and sees only their own picks.** People make an account at the site with an email and a password, and the site offers a passkey right after, with which they sign in from then on. Each account reads and writes only its own state. A new account starts empty: the agents pick for the user a region file names, and an account sees those picks once it is linked to that user, with `sudo docker exec localhost-serve bin/accounts link <email> <user>`.
+- **What signing in keeps.** Passwords are hashed with scrypt, and five wrong tries lock an address for 15 minutes. A session is a cookie that no script of the page can read, and the phone app keeps its own in the keychain; the server keeps only its SHA-256, and ends it after 90 days unused. A write must come from the site.
+- **The app's server cannot change the product.** Its container gets the repository read-only and can write only `home/sessions`, where the state is, and `/var/lib/localhost`, where the accounts are. It holds no key of the crawl, and the agents' container cannot read the accounts.
 - **The agents cannot reach the server's AWS role.** The instance metadata service answers one hop only, which a container is not. With Bedrock, the relay on the host uses the role for them, for Claude only.
 
 Backups: the houses, the picks and the taste are on that one disk, committed to the clone's git after each run. The stack takes a snapshot of the disk each day and keeps seven. To go back, make a volume from a snapshot in the EC2 console and attach it in place of the server's disk.
@@ -104,10 +106,13 @@ printf 'ANTHROPIC_API_KEY=...\nSEARCH_API_KEY=...\nGOOGLE_PLACES_KEY=...\n' > sa
 LOCALHOST_COST_CAP=2.00 sandbox/run                  # the agents, one tick a minute
 
 pip install "git+https://github.com/slavingia/mote"
-cd app && cp .env.example .env                       # set EXPO_PUBLIC_USER, and EXPO_PUBLIC_APP_KEY to write
+cd app && cp .env.example .env
 npm install && npm run build && cd ..
-APP_KEY=<the same app key> MOTE_KEY=<16 characters or more> sandbox/serve 8080
+MOTE_KEY=<16 characters or more> sandbox/serve 8080   # then make an account at http://localhost:8080
+bin/accounts link <your email> <the user of a region file>
 ```
+
+The accounts go in `~/.local/share/localhost/accounts.sqlite3`, or the file `ACCOUNTS` names.
 
 ## The phone
 
@@ -122,7 +127,7 @@ npx eas-cli build --profile preview --platform ios
 
 Before the first build:
 
-- **The three settings of the app.** `EXPO_PUBLIC_API_URL` (the address of the site), `EXPO_PUBLIC_USER` and `EXPO_PUBLIC_APP_KEY` (both printed by the setup) go in as EAS environment variables for the `preview` and `production` environments. They are compiled into the app. Without the key it only reads, as the site does.
+- **The one setting of the app.** `EXPO_PUBLIC_API_URL`, the address of the site, which the setup prints, goes in as an EAS environment variable for the `preview` and `production` environments. It is compiled into the app, and holds no key: people sign in in the app with the account they made, or make one there.
 - **Android push** needs a Firebase project: its `google-services.json` in `app/`, named by `android.googleServicesFile` in `app.json`, and its service account key uploaded to EAS. iOS push needs nothing more: EAS makes the key.
 - **The identifiers.** `com.iocaihost.localhost` in `app.json` is a guess. Change it before the first store build; it cannot change after.
 
@@ -162,6 +167,8 @@ It reads the same files through the same checks as the app, so it never shows a 
 - **The Airbnb check matches the name.** A house is dropped when a search result on Airbnb has its name, word after word. A house that is on Airbnb under another name passes, because search results are all the check may read.
 - **A house with no price on its site is kept, and says so.** `price_from` is then the word `unknown`, the card reads "no price stated, check price and dates on site", and the budget cannot be applied to it. The first version dropped such houses; a real crawl of this region by the Upstate build found a price on 4 of 58 sites, because rates live inside booking widgets.
 - **"Saved" is the houses marked Booked or More like this.** The verdict after a stay is asked on the card of a booked house once its weekend is over.
+- **The accounts are in the front, not in mote.** `mote serve` has one key and keeps one session per `user`, so the front holds the accounts and gives each one a user of its own, `a-` and 12 random hex characters, which it alone names to mote. The agents' files stay plain files; the accounts are the one database, a SQLite file.
+- **A passkey is offered, not required.** Signing up takes an email and a password, which every browser and the phone app can do, and the site asks for a passkey right after. An account may hold several, one per device, and removes them on its Account page.
 
 ## Taken from antiwork/upstate
 
@@ -183,4 +190,7 @@ Each of these needs something only you have.
 - **No crawl has run.** It needs the Brave Search and Google Places keys; Claude can come from Amazon Bedrock. Steps 2 to 4 of the build order (36 houses, the golden set, picks worth booking) are still to be earned.
 - **The server runs without its agents.** The stack is up, and the setup ran on it from start to finish, with Claude on Amazon Bedrock through the server's role. CI runs the whole setup on a fresh Ubuntu on each push. The agents start once the two keys are in `sandbox/.env`.
 - **No phone has run the app.** The web build was driven in a browser, the iOS and Android bundles build, and `expo prebuild` makes both native projects with the icon, the splash screen and the notification icon. A build for a real phone needs an Expo account, and Android push needs a Firebase project.
+- **No mail.** An address is never checked, and a forgotten password cannot be reset from the site: on the server, `bin/accounts password <email>` reads a new one from stdin. Reset links need a mail service.
+- **Passkeys only on the site.** The phone app signs in with the password. Passkeys in it need the app's Apple team in an `apple-app-site-association` file on the domain, and a native module.
+- **Picks for one person.** The agents pick for the user a region file names. Another person's account stays empty until it is linked to a user that a region file names: that same user, which shares its picks, or one of their own in a second region file.
 - **The app store name and the business model** are still open, as in the spec.

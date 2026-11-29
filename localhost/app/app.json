@@ -53,7 +53,8 @@
             "backgroundColor": "#12100D"
           }
         }
-      ]
+      ],
+      "expo-secure-store"
     ],
     "description": "Up to three well-run houses a month that are not on Airbnb, for a weekend within driving distance of home."
   }

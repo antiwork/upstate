@@ -30,8 +30,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Install mote, at the commit the sandbox uses
-        run: pip install "$(sed -n 's/^RUN pip install --no-cache-dir "\(git+.*\)"$/\1/p' sandbox/Dockerfile)" cfn-lint
+      - name: Install mote and py_webauthn, as the sandbox has them
+        run: pip install "$(sed -n 's/^RUN pip install --no-cache-dir "\(git+.*\)"$/\1/p' sandbox/Dockerfile)" "$(sed -n 's/^RUN pip install --no-cache-dir \(webauthn==.*\)$/\1/p' sandbox/Dockerfile)" cfn-lint
       - name: Tests
         run: python -m unittest discover tests
       - name: The AWS template
@@ -74,40 +74,75 @@ jobs:
           grep -q "not started: put ANTHROPIC_API_KEY, SEARCH_API_KEY, GOOGLE_PLACES_KEY in" /tmp/first.txt
           sudo sha256sum /etc/localhost/serve.env > /tmp/keys.before
 
-      - name: Anyone reads the site and the picks, and only the app key writes
+      - name: People sign up, and each account reads and writes only its own state
         run: |
           set -x
           person="$(sed -n 's/^user:[[:space:]]*//p' home/regions/*/region.md | head -1)"
-          app_key="$(sudo sed -n 's/^APP_KEY=//p' /etc/localhost/serve.env)"
           code() { curl -sk -o /tmp/body -w '%{http_code}' "$@"; }
+          json() { code -H 'Content-Type: application/json' "$@"; }
           for try in $(seq 1 30); do [ "$(code https://localhost/)" = 200 ] && break; sleep 2; done
           test "$(code https://localhost/)" = 200
           grep -qi "<html" /tmp/body
           test "$(code https://localhost/saved)" = 200
           test "$(code http://localhost/ )" = 308
+          test "$(sudo cat /etc/localhost/site)" = https://localhost
           test ! -e /etc/localhost/site-password
-          # Without a key, the state may be read and not written. A wrong key is refused, not taken for a reader.
-          test "$(code "https://localhost/v1/state?user=$person")" = 404
-          test "$(code -X PATCH -d '{"client": {}}' "https://localhost/v1/state?user=$person")" = 401
-          test "$(code -X PATCH -H "Authorization: Bearer nope" -d '{"client": {}}' "https://localhost/v1/state?user=$person")" = 401
-          test "$(code -H "Authorization: Bearer nope" "https://localhost/v1/state?user=$person")" = 401
-          # The phone app writes with the app key, and reads the state whole.
-          test "$(code -H "Authorization: Bearer $app_key" "https://localhost/v1/state?user=$person")" = 404
-          test "$(code -X PATCH -H "Authorization: Bearer $app_key" -d '{"client": {"push_token": "ExponentPushToken[ci]", "responses": {"a-house": {"response": "booked", "at": 1}}}}' "https://localhost/v1/state?user=$person")" = 200
-          test "$(code -H "Authorization: Bearer $app_key" "https://localhost/v1/state?user=$person")" = 200
-          grep -q "ExponentPushToken" /tmp/body
-          # A reader sees what was chosen and not the push token; readers share one read a second.
-          sleep 1.2
-          test "$(code "https://localhost/v1/state?user=$person")" = 200
+          ! sudo grep -q APP_KEY /etc/localhost/serve.env || exit 1
+          # Nothing is read or written without a session, and a made-up one is refused.
+          test "$(code https://localhost/v1/state)" = 401
+          test "$(code "https://localhost/v1/state?user=$person")" = 401
+          test "$(json -X PATCH -d '{"client": {}}' https://localhost/v1/state)" = 401
+          test "$(code -H "Authorization: Bearer nope" https://localhost/v1/state)" = 401
+          # A sign-up gets a session, in a cookie that pages cannot read, and an account with no state yet.
+          test "$(json -c /tmp/one -d '{"email": "one@example.com", "password": "the password of one"}' https://localhost/v1/account)" = 201
+          grep -q '^#HttpOnly_localhost.*__Host-session' /tmp/one
+          test "$(code -b /tmp/one https://localhost/v1/account)" = 200
+          grep -q '"one@example.com"' /tmp/body
+          test "$(code -b /tmp/one https://localhost/v1/state)" = 404
+          # It writes what it chose and its push token, and reads them back. A user in the address is not taken.
+          test "$(json -b /tmp/one -X PATCH -d '{"client": {"push_token": "ExponentPushToken[ci]", "responses": {"a-house": {"response": "booked", "at": 1}}}}' https://localhost/v1/state)" = 200
+          test "$(code -b /tmp/one "https://localhost/v1/state?user=$person")" = 200
           grep -q '"booked"' /tmp/body
-          ! grep -q "ExponentPushToken" /tmp/body || exit 1
-          test "$(code -X PATCH -H "Authorization: Bearer $app_key" -d '{"display": {}}' "https://localhost/v1/state?user=$person")" = 400
-          case "$(code -X POST -H "Authorization: Bearer $app_key" -d '{"messages": [{"role": "user", "content": "hi"}]}' https://localhost/v1/chat/completions)" in 404|405|501) ;; *) exit 1 ;; esac
-          case "$(code -X POST -d '{"messages": [{"role": "user", "content": "hi"}]}' https://localhost/v1/chat/completions)" in 404|405|501) ;; *) exit 1 ;; esac
-          # The web build has the user of the region file and no app key.
-          grep -rqF "$person" app/dist/_expo
-          ! grep -rqF "$app_key" app/dist || exit 1
-          # The app's server cannot write outside the sessions, holds no key of the crawl, and is not root.
+          grep -q ExponentPushToken /tmp/body
+          test "$(json -b /tmp/one -X PATCH -d '{"display": {}}' https://localhost/v1/state)" = 400
+          # Another account sees none of it.
+          test "$(json -c /tmp/two -d '{"email": "two@example.com", "password": "the password of two"}' https://localhost/v1/account)" = 201
+          test "$(code -b /tmp/two https://localhost/v1/state)" = 404
+          test "$(code -b /tmp/two "https://localhost/v1/state?user=$person")" = 404
+          # A page of another site cannot write, nor can a form, and a wrong password is refused.
+          test "$(json -b /tmp/one -H 'Origin: https://elsewhere.example' -X PATCH -d '{"client": {}}' https://localhost/v1/state)" = 403
+          test "$(code -b /tmp/one -X PATCH -d '{"client": {}}' https://localhost/v1/state)" = 415
+          test "$(json -d '{"email": "one@example.com", "password": "not the password"}' https://localhost/v1/session)" = 401
+          # The phone app signs in for a token, which it sends as a bearer. Signing out ends that session alone.
+          test "$(json -d '{"email": "one@example.com", "password": "the password of one", "app": true}' https://localhost/v1/session)" = 200
+          token="$(python3 -c 'import json, sys; print(json.load(sys.stdin)["token"])' < /tmp/body)"
+          test "$(code -H "Authorization: Bearer $token" https://localhost/v1/state)" = 200
+          grep -q '"booked"' /tmp/body
+          test "$(code -H "Authorization: Bearer $token" -X DELETE https://localhost/v1/session)" = 200
+          test "$(code -H "Authorization: Bearer $token" https://localhost/v1/state)" = 401
+          test "$(code -b /tmp/one https://localhost/v1/account)" = 200
+          # Passkeys are made for the site that the setup was given, and only there.
+          test "$(json -b /tmp/one -H 'Origin: https://localhost' -d '{}' https://localhost/v1/passkeys/challenge)" = 200
+          python3 -c 'import json, sys; assert json.load(sys.stdin)["options"]["rp"]["id"] == "localhost"' < /tmp/body
+          test "$(json -b /tmp/one -d '{}' https://localhost/v1/passkeys/challenge)" = 400
+          # A deleted account is gone, with its sessions.
+          test "$(code -b /tmp/two -X DELETE https://localhost/v1/account)" = 200
+          test "$(code -b /tmp/two https://localhost/v1/state)" = 401
+          test "$(json -d '{"email": "two@example.com", "password": "the password of two"}' https://localhost/v1/session)" = 401
+          # The accounts are outside the repository, for the server of the app alone. Linked, an account reads the
+          # state of the user a region file names.
+          test "$(sudo stat -c %a /var/lib/localhost)" = 700
+          test "$(sudo stat -c %a /var/lib/localhost/accounts.sqlite3)" = 600
+          sudo docker exec localhost-serve bin/accounts list | tee /tmp/accounts.txt
+          grep -q '^one@example.com  a-' /tmp/accounts.txt
+          ! grep -q two@example.com /tmp/accounts.txt || exit 1
+          sudo docker exec localhost-serve bin/accounts link one@example.com "$person"
+          test "$(code -b /tmp/one https://localhost/v1/state)" = 404
+          test "$(json -b /tmp/one -d '{"messages": [{"role": "user", "content": "hi"}]}' https://localhost/v1/chat/completions)" = 404
+          # The web build names no user and holds no key.
+          ! grep -rqF "$person" app/dist || exit 1
+          ! grep -rqF "$(sudo sed -n 's/^MOTE_KEY=//p' /etc/localhost/serve.env)" app/dist || exit 1
+          # The app's server writes only the sessions and the accounts, holds no key of the crawl, and is not root.
           ! sudo docker exec localhost-serve touch /repo/home/BODY.md || exit 1
           test "$(sudo docker exec localhost-serve env | grep -c 'SEARCH_API_KEY\|GOOGLE_PLACES_KEY\|ANTHROPIC_API_KEY')" = 0
           test "$(sudo docker exec localhost-serve id -u)" != 0
@@ -118,6 +153,9 @@ jobs:
           sudo deploy/setup.sh localhost America/New_York | tee /tmp/second.txt
           grep -q "running: one tick a minute" /tmp/second.txt
           sudo sha256sum /etc/localhost/serve.env | diff - /tmp/keys.before
+          # The accounts and their sessions outlive it.
+          for try in $(seq 1 30); do [ "$(curl -sk -o /dev/null -w '%{http_code}' -b /tmp/one https://localhost/v1/account)" = 200 ] && break; sleep 2; done
+          test "$(curl -sk -o /dev/null -w '%{http_code}' -b /tmp/one https://localhost/v1/account)" = 200
 
       - name: The agents run in their sandbox
         run: |
@@ -130,7 +168,7 @@ jobs:
           for event in crawl extract verify picks feedback; do grep -q " $event " /tmp/calendar.txt; done
           # Airbnb cannot be reached from inside, and the keys of the app's server are not there.
           test "$(sudo docker exec localhost-agents python3 -c 'import socket; print(socket.gethostbyname("www.airbnb.com"))')" = 0.0.0.0
-          test "$(sudo docker exec localhost-agents env | grep -c 'MOTE_KEY\|APP_KEY')" = 0
+          test "$(sudo docker exec localhost-agents env | grep -c 'MOTE_KEY')" = 0
           ! sudo docker exec localhost-agents cat sandbox/.env || exit 1
           # One tick under the cost cap, and the server for other agents.
           sudo docker exec localhost-agents bin/tick

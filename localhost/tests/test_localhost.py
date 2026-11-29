@@ -3,6 +3,7 @@ when it is installed (the state tests are skipped without it).
 
     python3 -m unittest discover tests"""
 import base64
+import hashlib
 import importlib.machinery
 import importlib.util
 import json
@@ -16,6 +17,7 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 import zlib
 from unittest import mock
@@ -558,74 +560,197 @@ class Runner(unittest.TestCase):
         self.assertEqual(tokens, 2_200_000)
 
 
+def b64(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+class Authenticator:
+    """A passkey as a phone keeps one, for the tests: a P-256 key, and the bytes WebAuthn has it sign."""
+
+    def __init__(self):
+        from cryptography.hazmat.primitives.asymmetric import ec
+        self.key, self.id, self.count = ec.generate_private_key(ec.SECP256R1()), os.urandom(16), 0
+
+    def data(self, rp, flags, attested=b""):
+        return hashlib.sha256(rp.encode()).digest() + bytes([flags]) + struct.pack(">I", self.count) + attested
+
+    def create(self, options, origin):
+        import cbor2
+        numbers = self.key.public_key().public_numbers()
+        cose = cbor2.dumps({1: 2, 3: -7, -1: 1, -2: numbers.x.to_bytes(32, "big"), -3: numbers.y.to_bytes(32, "big")})
+        attested = bytes(16) + struct.pack(">H", len(self.id)) + self.id + cose
+        client = json.dumps({"type": "webauthn.create", "challenge": options["challenge"], "origin": origin}).encode()
+        made = cbor2.dumps({"fmt": "none", "attStmt": {}, "authData": self.data(options["rp"]["id"], 0x45, attested)})
+        self.handle = options["user"]["id"]
+        return {"id": b64(self.id), "rawId": b64(self.id), "type": "public-key", "clientExtensionResults": {},
+                "response": {"clientDataJSON": b64(client), "attestationObject": b64(made), "transports": ["internal"]}}
+
+    def get(self, options, origin, tamper=False):
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec
+        self.count += 1
+        client = json.dumps({"type": "webauthn.get", "challenge": options["challenge"], "origin": origin}).encode()
+        data = self.data(options["rpId"], 0x05)
+        signature = self.key.sign(data + hashlib.sha256(client).digest(), ec.ECDSA(hashes.SHA256()))
+        return {"id": b64(self.id), "rawId": b64(self.id), "type": "public-key", "clientExtensionResults": {},
+                "response": {"clientDataJSON": b64(client), "authenticatorData": b64(data if not tamper else data[:-1] + b"\x09"),
+                             "signature": b64(signature), "userHandle": self.handle}}
+
+
 class Front(unittest.TestCase):
-    def test_anyone_reads_what_the_app_shows_and_only_the_app_key_writes(self):
-        seen, now = [], {"at": 1}
-        whole = {"display": {"month": "2027-01", "picks": {}}, "client": {"push_token": "ExponentPushToken[x]", "responses": {"a": {"response": "booked"}}},
-                 "tool_calls": {"1": {"title": "cat secrets"}}, "thought": {"text": "hm"}, "plan": "p", "messages": {}}
+    """bin/front with a fake `mote serve` behind it: accounts, their sessions and passkeys, and the state of each."""
+
+    def setUp(self):
+        self.seen, self.states = [], {}
+        test = self
 
         class Mote(BaseHTTPRequestHandler):
             def do_GET(self):
-                seen.append((self.command, self.path, self.headers.get("Authorization")))
-                self.send_response(200)
+                ask = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                test.seen.append((self.command, ask, self.headers.get("Authorization"), body))
+                if self.command == "PATCH":
+                    patch, kept = json.loads(body)["client"], test.states.setdefault(ask["user"], {"at": 1})
+                    kept.pop("client", None) if patch is None else kept.setdefault("client", {}).update(patch)
+                    kept["at"] += 1
+                found = test.states.get(ask["user"])
+                self.send_response(200 if found else 404)
                 self.end_headers()
-                self.wfile.write(json.dumps({**whole, **now}).encode())
+                self.wfile.write(json.dumps({**found, "tool_calls": {"1": {"title": "cat secrets"}}, "plan": "p"} if found else {}).encode())
             do_PATCH = do_POST = do_GET
 
             def log_message(self, *a):
                 pass
         mote = ThreadingHTTPServer(("127.0.0.1", 0), Mote)
         threading.Thread(target=mote.serve_forever, daemon=True).start()
+        self.addCleanup(mote.server_close)
         self.addCleanup(mote.shutdown)
-        dist = Path(tempfile.mkdtemp())
+        dist, store = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
         (dist / "index.html").write_text("<html>the app</html>")
         import socket
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
-            port = s.getsockname()[1]
-        env = {**{k: v for k, v in os.environ.items() if "proxy" not in k.lower()}, "APP_KEY": "a" * 16, "MOTE_KEY": "m" * 16,
-               "MOTE_URL": f"http://127.0.0.1:{mote.server_port}", "APP_DIST": str(dist)}
-        front = subprocess.Popen([sys.executable, str(ROOT / "bin" / "front"), str(port)], env=env, stdout=subprocess.PIPE, text=True)
-        self.addCleanup(front.kill)
+            self.port = s.getsockname()[1]
+        self.site = f"http://localhost:{self.port}"
+        self.env = {**{k: v for k, v in os.environ.items() if "proxy" not in k.lower()}, "MOTE_KEY": "m" * 16, "SITE": self.site,
+                    "MOTE_URL": f"http://127.0.0.1:{mote.server_port}", "APP_DIST": str(dist), "ACCOUNTS": str(store / "accounts.sqlite3")}
+        front = subprocess.Popen([sys.executable, str(ROOT / "bin" / "front"), str(self.port)], env=self.env, stdout=subprocess.PIPE, text=True)
+        for done in (front.stdout.close, front.wait, front.kill):
+            self.addCleanup(done)
         front.stdout.readline()
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-        def ask(method, path, key="a" * 16, body=None):
-            request = urllib.request.Request(f"http://127.0.0.1:{port}{path}", body, {"Authorization": f"Bearer {key}"} if key else {}, method=method)
-            try:
-                with opener.open(request, timeout=10) as r:
-                    return r.status, r.read()
-            except urllib.error.HTTPError as e:
-                return e.code, e.read()
-        status, body = ask("GET", "/v1/state?user=robin")
-        self.assertEqual((status, json.loads(body)), (200, {**whole, "at": 1}))  # the phone app, with the key, gets it whole
-        status, body = ask("GET", "/v1/state?user=robin&session=other", key=None)
-        self.assertEqual((status, json.loads(body)), (200, {"at": 1, "display": whole["display"], "client": {"responses": whole["client"]["responses"]}}))
-        self.assertEqual(ask("GET", "/v1/state?user=robin", key="wrong")[0], 401)  # a wrong key is an error, not a reader
-        self.assertEqual(ask("PATCH", "/v1/state?user=robin", body=b'{"client": {}}')[0], 200)
-        self.assertEqual(ask("PATCH", "/v1/state?user=robin", key=None, body=b'{"client": {}}')[0], 401)
-        self.assertEqual(ask("PATCH", "/v1/state?user=robin", key="wrong", body=b'{"client": {}}')[0], 401)
-        self.assertEqual(ask("GET", "/v1/state?session=other", key=None)[0], 404)
-        self.assertEqual(ask("GET", "/v1/state?user=robin&at=x", key=None)[0], 400)
-        for _ in range(5):
-            self.assertEqual(ask("GET", "/v1/state?user=robin&wait=nan", key=None)[0], 200)
-        self.assertLessEqual(len([s for s in seen if s[0] == "GET"]), 4)  # the first, and readers without the key share one read a second
-        self.assertTrue(all(a == "Bearer " + "m" * 16 for c, p, a in seen) and not any("session" in p for c, p, a in seen))
+    def ask(self, method, path, body=None, token=None, cookie=None, kind="application/json", origin=None):
+        """(status, the JSON of the answer, the cookie it sets)."""
+        headers = {**({"Authorization": f"Bearer {token}"} if token else {}), **({"Cookie": cookie} if cookie else {}),
+                   **({"Origin": origin} if origin else {}), **({"Content-Type": kind} if body is not None else {})}
+        data = body if body is None or isinstance(body, bytes) else json.dumps(body).encode()
+        request = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data, headers, method=method)
+        try:
+            with self.opener.open(request, timeout=10) as r:
+                status, data, cookie = r.status, r.read(), r.headers.get("Set-Cookie")
+        except urllib.error.HTTPError as e:
+            status, data, cookie = e.code, e.read(), e.headers.get("Set-Cookie")
+        try:
+            return status, json.loads(data), cookie
+        except ValueError:
+            return status, data, cookie
 
-        started = time.monotonic()  # a reader who has the newest state waits for the next one
-        threading.Timer(1.5, lambda: now.update(at=2)).start()
-        status, body = ask("GET", "/v1/state?user=robin&at=1&wait=8", key=None)
-        self.assertEqual((status, json.loads(body)["at"]), (200, 2))
-        self.assertTrue(1.4 < time.monotonic() - started < 4.5)
-        started = time.monotonic()
-        self.assertEqual(ask("GET", "/v1/state?user=robin&at=2&wait=1", key=None)[0], 200)  # or until the time is up
-        self.assertTrue(0.9 < time.monotonic() - started < 3.5)
+    def accounts(self, *args, given=""):
+        return subprocess.run([sys.executable, str(ROOT / "bin" / "accounts"), *args], env=self.env, input=given, capture_output=True, text=True)
 
-        self.assertEqual(ask("GET", "/property/some-house", key=None), (200, b"<html>the app</html>"))  # a route of the app is the app
-        self.assertIn(ask("POST", "/v1/chat/completions", body=b"{}")[0], (404, 405, 501))  # a prompt never passes
-        self.assertEqual(ask("PATCH", "/v1/chat/completions", body=b"{}")[0], 404)
-        self.assertNotIn(b"python", ask("GET", "/../bin/front")[1])  # nothing outside the web build is served
-        self.assertNotIn("POST", [c for c, p, a in seen])
+    def test_an_account_reads_and_writes_only_its_own_state(self):
+        self.assertEqual(self.ask("GET", "/v1/state")[0], 401)
+        self.assertEqual(self.ask("GET", "/v1/state", token="wrong")[0], 401)
+        self.assertEqual(self.ask("POST", "/v1/account", {"email": "robin@example.com", "password": "short", "app": True})[0], 400)
+        self.assertEqual(self.ask("POST", "/v1/account", {"email": "robin", "password": "long enough", "app": True})[0], 400)
+        status, robin, cookie = self.ask("POST", "/v1/account", {"email": " Robin@Example.com", "password": "long enough", "app": True})
+        self.assertEqual((status, robin["email"], robin["passkeys"], cookie), (201, "robin@example.com", [], None))  # the phone gets a token
+        self.assertEqual(self.ask("POST", "/v1/account", {"email": "robin@example.com", "password": "another one", "app": True})[0], 409)
+        token = robin["token"]
+        self.assertEqual(self.ask("GET", "/v1/state?user=first-guest&session=x", token=token)[0], 404)  # nothing written yet
+        user = self.seen[-1][1]["user"]
+        self.assertTrue(user.startswith("a-") and self.seen[-1][1] == {"user": user} and self.seen[-1][2] == "Bearer " + "m" * 16)
+        status, state, _ = self.ask("PATCH", "/v1/state?user=first-guest", {"client": {"push_token": "ExponentPushToken[x]"}}, token=token)
+        self.assertEqual((status, state), (200, {"at": 2, "client": {"push_token": "ExponentPushToken[x]"}}))  # not what the agent did
+        self.assertEqual(self.seen[-1][:2], ("PATCH", {"user": user}))
+        self.assertEqual(self.ask("PATCH", "/v1/state", b"x", token=token, kind="text/plain")[0], 415)
+
+        status, sam, cookie = self.ask("POST", "/v1/account", {"email": "sam@example.com", "password": "long enough"})
+        self.assertEqual((status, "token" in sam), (201, False))  # a browser gets a cookie that its pages cannot read
+        self.assertRegex(cookie, r"^__Host-session=[\w-]{40,}; Path=/; Max-Age=\d+; HttpOnly; Secure; SameSite=Lax$")
+        jar = cookie.split(";")[0]
+        self.assertEqual(self.ask("GET", "/v1/state", cookie=jar)[0], 404)  # Sam has no state, and sees none of Robin's
+        self.assertNotEqual(self.seen[-1][1]["user"], user)
+        self.assertEqual(self.ask("GET", "/v1/account", cookie=jar)[1], {"email": "sam@example.com", "passkeys": []})
+        _, sam, _ = self.ask("POST", "/v1/session", {"email": "sam@example.com", "password": "long enough", "app": True})
+        self.assertEqual(self.ask("PATCH", "/v1/state", {"client": {}}, cookie=jar, origin="https://elsewhere.example")[0], 403)
+        self.assertEqual(self.ask("PATCH", "/v1/state", {"client": {}}, cookie=jar, origin=self.site)[0], 200)
+        self.assertEqual(self.ask("POST", "/v1/session", {"email": "sam@example.com", "password": "long enough"}, origin="null")[0], 403)
+        self.assertEqual(self.ask("DELETE", "/v1/session", cookie=jar)[2].split(";")[:3], ["__Host-session=", " Path=/", " Max-Age=0"])
+        self.assertEqual(self.ask("GET", "/v1/account", cookie=jar)[0], 401)  # signed out is over on the server too
+
+        self.assertEqual(self.ask("GET", "/v1/state?at=x", token=token)[0], 400)
+        self.assertEqual(self.ask("GET", "/v1/state?at=2&wait=nan", token=token)[0], 400)
+        self.assertEqual(self.ask("GET", "/v1/state?at=2&wait=999&user=x", token=token)[0], 200)
+        self.assertEqual(self.seen[-1][1], {"user": user, "at": "2.0", "wait": "60.0"})
+        for method, path in (("POST", "/v1/chat/completions"), ("GET", "/v1/chat/completions"), ("GET", "/v1/elsewhere")):
+            self.assertEqual(self.ask(method, path, {} if method == "POST" else None, token=token)[0], 404)
+        self.assertEqual(self.ask("GET", "/property/some-house")[:2], (200, b"<html>the app</html>"))  # a route of the app is the app
+        self.assertNotIn(b"python", self.ask("GET", "/../bin/front")[1])  # nothing outside the web build is served
+        self.assertNotIn("POST", [seen[0] for seen in self.seen])
+
+        for _ in range(5):  # five wrong passwords, and the right one waits too
+            self.assertEqual(self.ask("POST", "/v1/session", {"email": "sam@example.com", "password": "wrong one"})[1], {"error": "Wrong email or password."})
+        self.assertEqual(self.ask("POST", "/v1/session", {"email": "sam@example.com", "password": "long enough"})[0], 429)
+        self.assertEqual(self.ask("POST", "/v1/session", {"email": "nobody@example.com", "password": "long enough"})[1], {"error": "Wrong email or password."})
+        self.assertEqual(self.ask("POST", "/v1/session", {"email": "robin@example.com", "password": "long enough", "app": True})[0], 200)
+
+        self.assertEqual(self.accounts("link", "sam@example.com", "first-guest").returncode, 0)  # Sam gets the user that a region names
+        self.assertRegex(self.accounts("list").stdout, r"^robin@example\.com  a-[0-9a-f]{12}  0 passkeys  \d{4}-\d\d-\d\d\nsam@example\.com  first-guest  ")
+        self.states["first-guest"] = {"at": 5, "display": {"month": "2027-01"}}
+        self.assertEqual(self.ask("GET", "/v1/state", token=sam["token"])[1], {"at": 5, "display": {"month": "2027-01"}})
+        self.assertEqual(self.ask("DELETE", "/v1/account", token=sam["token"])[0], 200)
+        self.assertEqual(self.states["first-guest"], {"at": 5, "display": {"month": "2027-01"}})  # the state of a region stays the region's
+        self.assertEqual(self.accounts("password", "robin@example.com", given="a new password\n").returncode, 0)
+        self.assertEqual(self.ask("GET", "/v1/state", token=token)[0], 401)  # a new password signs out every session
+        _, robin, _ = self.ask("POST", "/v1/session", {"email": "robin@example.com", "password": "a new password", "app": True})
+        self.assertEqual(self.ask("DELETE", "/v1/account", token=robin["token"])[0], 200)  # Robin's own state goes with the account
+        self.assertEqual((self.seen[-1][0], self.seen[-1][1], self.seen[-1][3]), ("PATCH", {"user": user}, b'{"client": null}'))
+        self.assertNotIn("client", self.states[user])
+        self.assertEqual(self.ask("POST", "/v1/session", {"email": "robin@example.com", "password": "a new password"})[0], 401)
+        self.assertEqual(self.accounts("list").stdout, "")
+
+    def test_a_passkey_is_added_and_then_signs_in(self):
+        phone = Authenticator()
+        _, robin, _ = self.ask("POST", "/v1/account", {"email": "robin@example.com", "password": "long enough", "app": True})
+        token = robin["token"]
+        self.assertEqual(self.ask("POST", "/v1/passkeys/challenge", {}, token=token)[0], 400)  # not at the site: no passkey there
+        self.assertEqual(self.ask("POST", "/v1/passkeys/challenge", {}, origin=self.site)[0], 401)
+        status, asked, _ = self.ask("POST", "/v1/passkeys/challenge", {}, token=token, origin=self.site)
+        options = asked["options"]
+        self.assertEqual((status, options["rp"], options["authenticatorSelection"]["residentKey"]), (200, {"name": "Localhost", "id": "localhost"}, "required"))
+        made = phone.create(options, self.site)
+        status, robin, _ = self.ask("POST", "/v1/passkeys", {"ticket": asked["ticket"], "credential": made}, token=token, origin=self.site)
+        self.assertEqual((status, [key["id"] for key in robin["passkeys"]]), (201, [b64(phone.id)]))
+        self.assertEqual(self.ask("POST", "/v1/passkeys", {"ticket": asked["ticket"], "credential": made}, token=token, origin=self.site)[0], 400)
+        status, again, _ = self.ask("POST", "/v1/passkeys/challenge", {}, token=token, origin=self.site)
+        self.assertEqual([key["id"] for key in again["options"]["excludeCredentials"]], [b64(phone.id)])
+
+        _, asked, _ = self.ask("POST", "/v1/session/challenge", {}, origin=self.site)
+        self.assertEqual(self.ask("POST", "/v1/session/passkey", {"ticket": asked["ticket"], "credential": phone.get(asked["options"], self.site, tamper=True)},
+                                  origin=self.site)[0], 401)
+        _, asked, _ = self.ask("POST", "/v1/session/challenge", {}, origin=self.site)
+        self.assertEqual(self.ask("POST", "/v1/session/passkey", {"ticket": asked["ticket"], "credential": phone.get(asked["options"], "https://elsewhere.example")},
+                                  origin=self.site)[0], 401)
+        _, asked, _ = self.ask("POST", "/v1/session/challenge", {}, origin=self.site)
+        status, signed, cookie = self.ask("POST", "/v1/session/passkey", {"ticket": asked["ticket"], "credential": phone.get(asked["options"], self.site)}, origin=self.site)
+        self.assertEqual((status, signed["email"]), (200, "robin@example.com"))
+        self.assertEqual(self.ask("GET", "/v1/account", cookie=cookie.split(";")[0])[1]["passkeys"][0]["id"], b64(phone.id))
+        self.assertEqual(self.ask("DELETE", f"/v1/passkeys/{b64(phone.id)}", token=token)[1]["passkeys"], [])
+        _, asked, _ = self.ask("POST", "/v1/session/challenge", {}, origin=self.site)
+        self.assertEqual(self.ask("POST", "/v1/session/passkey", {"ticket": asked["ticket"], "credential": phone.get(asked["options"], self.site)},
+                                  origin=self.site)[0], 401)  # a passkey taken off the account signs no one in
 
 
 def frame(headers, payload):

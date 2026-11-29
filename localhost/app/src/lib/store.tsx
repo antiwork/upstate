@@ -1,7 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState } from 'react-native';
 
-import { canWrite, configured, readState, writeClient, type Pick, type Response, type State } from './state';
+import { useAccount } from './account';
+import { Refused } from './api';
+import { readState, writeClient, type Pick, type Response, type State } from './state';
 
 type Store = {
   state: State;
@@ -12,6 +14,8 @@ type Store = {
   respond: (slug: string, response: Response) => void;
   review: (slug: string, text: string) => void;
   setPushToken: (token: string) => void;
+  /** Before a sign-out: this phone's token leaves the account, so its picks no longer come here. */
+  dropPushToken: (token: string) => Promise<void>;
 };
 
 const Context = createContext<Store | null>(null);
@@ -25,10 +29,13 @@ export function useStore() {
 const now = () => Math.round(Date.now() / 10) / 100;
 
 export function StoreProvider({ children }: { children: ReactNode }) {
+  const { account, lost } = useAccount();
+  const who = account?.email;
   const [state, setState] = useState<State>({});
   const [loaded, setLoaded] = useState(false);
-  const [problem, setProblem] = useState(configured ? '' : 'Set EXPO_PUBLIC_USER, then build again.');
+  const [problem, setProblem] = useState('');
   const at = useRef<number | undefined>(undefined);
+  const owner = useRef(who); // whose state is shown: an answer for an account that signed out is dropped
 
   const take = useCallback((next: State) => {
     at.current = next.at;
@@ -37,23 +44,38 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setProblem('');
   }, []);
 
-  // Read the state, then wait for the next change, for as long as the app is open.
+  const failed = useCallback(
+    (e: unknown, otherwise: string) => {
+      if (e instanceof Refused && e.status === 401) lost(); // the session is over: sign in again
+      else setProblem(e instanceof Error ? e.message : otherwise);
+    },
+    [lost],
+  );
+
+  // Read the state of the account that is signed in, then wait for the next change, for as long as the app is open.
   useEffect(() => {
-    if (!configured) return;
+    owner.current = who;
+    at.current = undefined;
+    setState({});
+    setLoaded(false);
+    setProblem('');
+    if (!who) return;
     let stop = false;
     let control = new AbortController();
     const loop = async () => {
       while (!stop) {
+        const { signal } = control; // this request's own: a wake from sleep aborts it and makes the next one
         try {
-          take(await readState(at.current, at.current === undefined ? 0 : 25, control.signal));
+          const next = await readState(at.current, at.current === undefined ? 0 : 25, signal);
+          if (stop) return;
+          take(next);
           if (at.current === undefined) await new Promise((r) => setTimeout(r, 15000)); // nothing there yet: ask again later
         } catch (e) {
           if (stop) return;
-          if (!control.signal.aborted) {
-            setLoaded(true);
-            setProblem(e instanceof Error ? e.message : 'Could not reach the agent.');
-            await new Promise((r) => setTimeout(r, 5000));
-          }
+          if (signal.aborted) continue;
+          setLoaded(true);
+          failed(e, 'Could not reach Localhost.');
+          await new Promise((r) => setTimeout(r, 5000));
         }
       }
     };
@@ -69,15 +91,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       control.abort();
       back.remove();
     };
-  }, [take]);
+  }, [who, take, failed]);
 
+  /** What was tapped shows at once, and is saved for the account that is signed in. An answer that comes after a
+   *  sign-out is dropped. */
   const write = useCallback(
     (patch: Parameters<typeof writeClient>[0], shown: (old: State) => State) => {
-      if (!canWrite) return; // the web build reads only: it shows nothing to tap
-      setState(shown); // what was tapped shows at once
-      writeClient(patch).then(take, (e) => setProblem(e instanceof Error ? e.message : 'Could not save.'));
+      const mine = owner.current;
+      if (!mine) return;
+      setState(shown);
+      writeClient(patch).then(
+        (next) => owner.current === mine && take(next),
+        (e) => owner.current === mine && failed(e, 'Could not save.'),
+      );
     },
-    [take],
+    [take, failed],
   );
 
   const respond = useCallback(
@@ -105,9 +133,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   const setPushToken = useCallback(
     (token: string) => {
-      if (configured && canWrite) writeClient({ push_token: token }).then(take, () => {});
+      const mine = owner.current;
+      if (mine) writeClient({ push_token: token }).then((next) => owner.current === mine && take(next), () => {}); // no push is no harm
     },
     [take],
+  );
+
+  const known = state.client?.push_token;
+  const dropPushToken = useCallback(
+    async (token: string) => {
+      if (token && token === known) await writeClient({ push_token: null }).catch(() => {}); // a sign-out goes on without it
+    },
+    [known],
   );
 
   const store = useMemo<Store>(() => {
@@ -119,8 +156,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const saved = all
       .filter(([slug]) => responses[slug]?.response === 'booked' || responses[slug]?.response === 'more_like_this')
       .sort(([, a], [, b]) => b.weekend.localeCompare(a.weekend) || a.name.localeCompare(b.name));
-    return { state, loaded, problem, picks, saved, respond, review, setPushToken };
-  }, [state, loaded, problem, respond, review, setPushToken]);
+    return { state, loaded, problem, picks, saved, respond, review, setPushToken, dropPushToken };
+  }, [state, loaded, problem, respond, review, setPushToken, dropPushToken]);
 
   return <Context.Provider value={store}>{children}</Context.Provider>;
 }

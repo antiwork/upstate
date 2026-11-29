@@ -116,7 +116,8 @@ export default function Property() {
             </Text>
             <About text={pick.description} />
           </View>
-          <Respond slug={slug} pick={pick} rule />
+          <Rule />
+          <Respond slug={slug} pick={pick} />
         </View>
       </ScrollView>
       <View style={[styles.bar, shadow.bar, { backgroundColor: theme.card, paddingBottom: insets.bottom + 12 }]}>

@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Link } from 'expo-router';
 import { StyleSheet, Text, View } from 'react-native';
 
-import { drive } from '../lib/format';
+import { drive, weekendSpan } from '../lib/format';
 import type { Pick } from '../lib/state';
 import { radius, rounded, shadow, type, useTheme } from '../lib/theme';
 import { Price } from './Facts';
@@ -40,7 +40,8 @@ export function Card({ slug, pick, arrows = false }: { slug: string; pick: Pick;
           </Tap>
         </Link>
         <Text style={[type.subhead, styles.why, { color: theme.label }]}>{pick.why}</Text>
-        <Price from={pick.price_from} />
+        <Price from={pick.price_from} total={pick.dates === 'open' ? pick.nights_total : null} nights={pick.nights} />
+        {pick.dates === 'open' ? <Text style={[type.footnote, { color: theme.secondary }]}>Open {weekendSpan(pick.weekend, pick.nights)} when last checked</Text> : null}
         <Book pick={pick} />
         <Respond slug={slug} pick={pick} />
       </View>

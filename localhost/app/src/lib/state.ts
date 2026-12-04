@@ -20,6 +20,9 @@ export type Pick = {
   month: string;
   weekend: string;
   nights: number;
+  dates?: 'open' | 'taken'; // read from the host's own calendar for this weekend; absent when it could not be read
+  nights_total?: number; // the rates of the nights of the stay, before fees and taxes, when the calendar states them
+  also_on_airbnb?: boolean;
 };
 
 export type Display = { month?: string; weekend?: string; nights?: number; picks?: Record<string, Pick> };

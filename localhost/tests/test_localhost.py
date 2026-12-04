@@ -330,9 +330,12 @@ class Verify(unittest.TestCase):
 
     def test_a_house_on_the_site_of_a_manager_is_scored_on_the_listing_of_the_manager(self):
         outside(self)
-        sources.places = lambda query, lodging=False: [LISTING] if query.startswith("The Hale family") else [{**LISTING, "website": ""}]
+        office = {**LISTING, "lat": 40.68, "lng": -73.94}  # the manager's office is at the home base, and the house is not
+        sources.places = lambda query, lodging=False: [office] if query.startswith("The Hale family") else [{**LISTING, "website": ""}]
         self.assertIn("1 verified", verify.verify(FOLDER))
-        self.assertEqual(lib.read(FOLDER / "properties" / f"{self.slug}.md")[0]["trust_score"], 98)
+        keys = lib.read(FOLDER / "properties" / f"{self.slug}.md")[0]
+        self.assertEqual(keys["trust_score"], 98)
+        self.assertGreater(keys["drive_minutes"], 60)  # the drive is to the town of the house
 
     def test_a_drive_a_few_minutes_over_still_passes(self):
         region = lib.region(FOLDER)

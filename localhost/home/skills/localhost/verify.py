@@ -52,13 +52,14 @@ def trust(domain_day, listing, today=None):
 
 
 def listing_of(keys):
-    """(the Maps listing whose website is this property's site or None, a place on the map for the drive or None)."""
+    """(the Maps listing whose website is this property's site or None, a place on the map for the drive or None).
+    The listing of a manager says the house is real; it does not say where the house is, so the drive is to the town."""
     site = lib.host(keys["booking_url"])
     mine = lambda found: next((p for p in found if p["website"] and lib.host(p["website"]) == site), None)
-    match = mine(sources.places(f"{keys['name']} {keys['town']}"))
+    own = match = mine(sources.places(f"{keys['name']} {keys['town']}"))
     if not match and (manager := re.split(r"[,(]|\d{3}", str(keys.get("manager") or ""))[0].strip()):
         match = mine(sources.places(f"{manager} {keys['town']}")) or mine(sources.places(manager))
-    where = match or next((p for p in sources.places(str(keys["town"])) if p["lat"] is not None), None)
+    where = own or next((p for p in sources.places(str(keys["town"])) if p["lat"] is not None), None)
     return match, where
 
 

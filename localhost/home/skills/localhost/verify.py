@@ -5,10 +5,12 @@
 
 For each file in candidates/, and each property whose Airbnb check is a month old:
   1. Dealbreakers that the record itself shows (no kitchen, too many nights).
-  2. The Airbnb check, from search results only. A property that is found there is dropped.
+  2. The Airbnb check, from search results only. A property that is found there is kept and says so: every record
+     has a booking page on the host's own site, and a match in search results is a match of names, not of houses.
   3. Trust, 0 to 100: the age of the domain (40), a Google Maps listing whose website is this site (30), and the
-     reviews on that listing, which the host did not write (30).
-  4. The drive from the home base, estimated from the place on the map.
+     reviews on that listing, which the host did not write (30). The listing is the house's, or its manager's when
+     the house is on the site of a manager and has none of its own.
+  4. The drive from the home base, estimated from the place on the map, with a few minutes of slack.
 A property is dropped, not labelled: its file is deleted and its line in the queue says why."""
 import re
 import sys
@@ -51,9 +53,11 @@ def trust(domain_day, listing, today=None):
 
 def listing_of(keys):
     """(the Maps listing whose website is this property's site or None, a place on the map for the drive or None)."""
-    found = sources.places(f"{keys['name']} {keys['town']}")
     site = lib.host(keys["booking_url"])
-    match = next((p for p in found if p["website"] and lib.host(p["website"]) == site), None)
+    mine = lambda found: next((p for p in found if p["website"] and lib.host(p["website"]) == site), None)
+    match = mine(sources.places(f"{keys['name']} {keys['town']}"))
+    if not match and (manager := re.split(r"[,(]|\d{3}", str(keys.get("manager") or ""))[0].strip()):
+        match = mine(sources.places(f"{manager} {keys['town']}")) or mine(sources.places(manager))
     where = match or next((p for p in sources.places(str(keys["town"])) if p["lat"] is not None), None)
     return match, where
 
@@ -65,8 +69,7 @@ def judge(keys, region):
     if keys["min_nights"] > region["nights"]:
         return None, f"needs {keys['min_nights']} nights"
     query = f'"{keys["name"]}" {keys["town"]} airbnb'
-    if hit := on_airbnb(keys["name"], sources.search(query)):
-        return None, f"on Airbnb ({lib.host(hit)}, found by search)"
+    there = bool(on_airbnb(keys["name"], sources.search(query)))
     match, where = listing_of(keys)
     score, parts = trust(sources.registered(lib.host(keys["booking_url"])), match)
     if score < region["trust_threshold"]:
@@ -74,9 +77,10 @@ def judge(keys, region):
     if not where or where["lat"] is None:
         return None, "no place on the map, so no drive time"
     minutes = lib.drive_minutes(region["home_lat"], region["home_lng"], where["lat"], where["lng"])
-    if minutes > region["max_drive_hours"] * 60:
+    if lib.too_far(minutes, region):
         return None, f"{minutes} minutes away"
-    return {**keys, "drive_minutes": minutes, "trust_score": score, "airbnb_checked": lib.today()}, ""
+    keys = {k: v for k, v in keys.items() if k != "also_on_airbnb"}
+    return {**keys, "drive_minutes": minutes, "trust_score": score, **({"also_on_airbnb": True} if there else {}), "airbnb_checked": lib.today()}, ""
 
 
 def verify(folder):

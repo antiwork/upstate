@@ -8,7 +8,7 @@
                                             sets the display of the user's session, one key per property, and sends the push
 
 A house can be picked when it passes the check, is at or above the trust threshold, fits the budget and the party of
-its region file, and was never picked before. A house whose site states no price can be picked too: its card says so.
+its region file, takes guests on the weekend of the picks, and was never picked before. A house whose site states no price can be picked too: its card says so.
 `set` refuses any other house, and a line of reasons that is a cliche."""
 import re
 import sys
@@ -52,9 +52,9 @@ def picked():
     return {slug for path in months() for slug in load(path)[1]}
 
 
-def houses(user=None):
+def houses(user=None, friday=None):
     """[(slug, region, keys, body)] for every house that can be shown: it passes the check and every setting of its region.
-    With a user, only the houses of that user's regions."""
+    With a user, only the houses of that user's regions. With a Friday, only the houses that take guests on that weekend."""
     out = []
     for folder in lib.regions(user):
         region = lib.region(folder)
@@ -62,7 +62,8 @@ def houses(user=None):
             keys, body = lib.read(path)
             if (not schema.problems(keys, body, verified=True) and keys["trust_score"] >= region["trust_threshold"]
                     and (keys["price_from"] == schema.UNKNOWN or keys["price_from"] <= region["budget_per_night"]) and keys["sleeps"] >= region["adults"] + region["children"]
-                    and keys["min_nights"] <= region["nights"] and keys["drive_minutes"] <= region["max_drive_hours"] * 60):
+                    and keys["min_nights"] <= region["nights"] and not lib.too_far(keys["drive_minutes"], region)
+                    and (not friday or all(lib.open_on(keys.get("open"), friday + timedelta(days=n)) for n in range(region["nights"] + 1)))):
                 out.append((path.stem, region, keys, body))
     return out
 
@@ -76,7 +77,7 @@ def weekend(today=None):
 def card(slug, region, keys, body, why, friday):
     return {"name": keys["name"], "town": keys["town"], "region": region["folder"].name, "drive_minutes": keys["drive_minutes"],
             "sleeps": keys["sleeps"], "min_nights": keys["min_nights"], "manager": keys["manager"],
-            "booking_url": keys["booking_url"], "photos": lib.items(body, "Photos")[:PHOTOS], "why": why,
+            "booking_url": keys["booking_url"], **({"also_on_airbnb": True} if keys.get("also_on_airbnb") else {}), "photos": lib.items(body, "Photos")[:PHOTOS], "why": why,
             # A price that is not stated is left out: the app then says so. A null would be dropped by the merge anyway.
             **({} if keys["price_from"] == schema.UNKNOWN else {"price_from": keys["price_from"]}),
             "description": lib.section(body, "Description")[:TEXT], "month": friday.strftime("%Y-%m"),
@@ -109,20 +110,20 @@ def candidates():
     seen = picked()
     rows = [f"{slug} | {keys['name']} | {keys['town']} | {keys['drive_minutes']} min | {price(keys)} | sleeps {keys['sleeps']}"
             f" | trust {keys['trust_score']} | regions/{region['folder'].name}/properties/{slug}.md"
-            for slug, region, keys, _ in houses() if slug not in seen]
+            for slug, region, keys, _ in houses(friday=weekend()) if slug not in seen]
     if rows:
         print(f"{len(rows)} houses can be picked. The weekend starts on Friday {weekend().isoformat()} unless you name another.\n" + "\n".join(rows))
     return 0
 
 
 def choose(pairs, friday):
-    can = {slug: rest for slug, *rest in houses()}
+    can = {slug: rest for slug, *rest in houses(friday=friday)}
     seen, wrong = picked(), []
     if len(pairs) > MOST:
         wrong.append(f"{len(pairs)} picks: three is the most")
     for slug, why in pairs:
         if slug not in can:
-            wrong.append(f"{slug}: not a house that can be shown (unknown, under the trust threshold, or outside the settings)")
+            wrong.append(f"{slug}: not a house that can be shown (unknown, under the trust threshold, outside the settings, or closed that weekend)")
         elif slug in seen:
             wrong.append(f"{slug}: was picked in an earlier month")
         if not why.strip():

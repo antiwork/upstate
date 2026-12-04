@@ -46,6 +46,8 @@ CREATE TABLE IF NOT EXISTS invites (token TEXT PRIMARY KEY, user TEXT, created R
 CREATE TABLE IF NOT EXISTS waitlist (email TEXT PRIMARY KEY, created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS tokens (id TEXT PRIMARY KEY, token TEXT NOT NULL UNIQUE,
     account INTEGER NOT NULL REFERENCES accounts ON DELETE CASCADE, created REAL NOT NULL, used REAL);
+CREATE TABLE IF NOT EXISTS calendars (account INTEGER PRIMARY KEY REFERENCES accounts ON DELETE CASCADE, refresh TEXT NOT NULL,
+    created REAL NOT NULL, read REAL);
 """
 
 
@@ -239,7 +241,32 @@ class Accounts:
         """What the app shows of the account."""
         keys = self.sql("SELECT id, created, used FROM passkeys WHERE account = ? ORDER BY created", account["id"])
         tokens = self.sql("SELECT id, created, used FROM tokens WHERE account = ? ORDER BY created", account["id"])
-        return {"email": account["email"], "passkeys": [dict(key) for key in keys], "tokens": [dict(made) for made in tokens]}
+        calendar = self.sql("SELECT created, read FROM calendars WHERE account = ?", account["id"])
+        return {"email": account["email"], "passkeys": [dict(key) for key in keys], "tokens": [dict(made) for made in tokens],
+                "calendar": dict(calendar[0]) if calendar else None}
+
+    def connect(self, account, refresh):
+        """Keep the token that Google gave for this account's own calendar. It is the one secret here that is kept as it
+        is, because it must be sent to Google again; the file is the owner's alone and the agents never see it."""
+        self.sql("INSERT OR REPLACE INTO calendars VALUES (?, ?, ?, NULL)", account["id"], refresh, time.time())
+
+    def calendar(self, account):
+        found = self.sql("SELECT refresh FROM calendars WHERE account = ?", account["id"])
+        return found[0]["refresh"] if found else None
+
+    def calendars(self):
+        """[(account, refresh token)] of every account with a calendar."""
+        return [(row, row["refresh"]) for row in self.sql("SELECT accounts.*, calendars.refresh FROM calendars JOIN accounts ON accounts.id = calendars.account")]
+
+    def calendar_read(self, account):
+        self.sql("UPDATE calendars SET read = ? WHERE account = ?", time.time(), account["id"])
+
+    def disconnect(self, account):
+        self.sql("DELETE FROM calendars WHERE account = ?", account["id"])
+
+    def by_id(self, number):
+        found = self.sql("SELECT * FROM accounts WHERE id = ?", number)
+        return found[0] if found else None
 
     def remove(self, account):
         """The account, its sessions and its passkeys, gone."""
@@ -276,6 +303,14 @@ class Accounts:
         if not kept or kept[2] < time.time() or kept[1] != account:
             raise Refused(400, "That took too long. Try again.")
         return kept[0]
+
+    def returned(self, name):
+        """(the account, whether it asked from a browser) of a ticket for connecting a calendar, which Google brings back."""
+        with self.lock:
+            kept = self.tickets.pop(str(name), None)
+        if not kept or kept[2] < time.time() or not isinstance(kept[0], tuple) or kept[0][0] != "calendar":
+            raise Refused(400, "That took too long. Try again.")
+        return self.by_id(kept[1]), kept[0][1]
 
     def passkey_options(self, account):
         """(ticket, the options of navigator.credentials.create) for a new passkey of the account."""

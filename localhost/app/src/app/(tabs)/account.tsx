@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useState } from 'react';
-import { Alert, Platform, StyleSheet, Text, View } from 'react-native';
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useState } from 'react';
+import { Alert, Linking, Platform, StyleSheet, Text, View } from 'react-native';
 
 import { Button } from '../../components/Button';
 import { Page, Section, Title } from '../../components/Page';
@@ -33,12 +34,18 @@ function sure(title: string, message: string, action: string) {
 
 export default function AccountScreen() {
   const theme = useTheme();
-  const { account, addPasskey, removePasskey, makeToken, removeToken, signOut, leave } = useAccount();
+  const { account, addPasskey, removePasskey, makeToken, removeToken, calendarUrl, removeCalendar, again, signOut, leave } = useAccount();
   const { dropPushToken } = useStore();
   const [busy, setBusy] = useState('');
   const [problem, setProblem] = useState('');
   const [made, setMade] = useState<{ id: string; token: string } | null>(null); // the token just made: the server gives it this once
   const [copied, setCopied] = useState(false);
+  // Back from Google, in the browser or from it to the phone app: the account now says whether the calendar is connected.
+  useFocusEffect(
+    useCallback(() => {
+      again().catch(() => {});
+    }, [again]),
+  );
   if (!account) return null;
 
   const run = async (what: string, work: () => Promise<unknown>) => {
@@ -75,6 +82,38 @@ export default function AccountScreen() {
           <Button icon="finger-print" title="Add a passkey" busy={busy === 'add'} disabled={Boolean(busy)} onPress={() => run('add', addPasskey)} />
         ) : (
           <Text style={[type.footnote, { color: theme.secondary }]}>Passkeys work in a browser for now.</Text>
+        )}
+      </Section>
+      <Section title="Calendar">
+        <Text style={[type.subhead, { color: theme.secondary }]}>
+          Connect your Google Calendar and picks are for a weekend you are home. Localhost reads when your events are, not what they are, and keeps only
+          the weekends you are away.
+        </Text>
+        {account.calendar ? (
+          <View style={[styles.list, rounded(radius.card), shadow.card, { backgroundColor: theme.card }]}>
+            <View style={styles.row}>
+              <Ionicons name="calendar-outline" size={20} color={theme.secondary} />
+              <View style={styles.rowText}>
+                <Text style={[type.headline, { color: theme.label }]}>Connected {day(account.calendar.created)}</Text>
+                <Text style={[type.footnote, { color: theme.secondary }]}>{account.calendar.read ? `Read ${day(account.calendar.read)}` : 'Not read yet'}</Text>
+              </View>
+              <Button kind="plain" danger title="Remove" busy={busy === 'uncalendar'} disabled={Boolean(busy)} onPress={() => run('uncalendar', removeCalendar)} />
+            </View>
+          </View>
+        ) : (
+          <Button
+            icon="calendar-outline"
+            title="Connect Google Calendar"
+            busy={busy === 'calendar'}
+            disabled={Boolean(busy)}
+            onPress={() =>
+              run('calendar', async () => {
+                const url = await calendarUrl();
+                if (Platform.OS === 'web') window.location.assign(url);
+                else await Linking.openURL(url);
+              })
+            }
+          />
         )}
       </Section>
       <Section title="Agents">

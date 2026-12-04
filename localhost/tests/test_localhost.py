@@ -30,12 +30,14 @@ ROOT = Path(__file__).resolve().parent.parent
 HOME = Path(tempfile.mkdtemp(prefix="localhost-test-"))
 os.environ["MOTE_HOME"] = str(HOME)
 sys.path.insert(0, str(ROOT / "home" / "skills" / "localhost"))
+sys.path.insert(0, str(ROOT / "bin"))
 
 import bookings  # noqa: E402
 import crawl  # noqa: E402
 import crawlqueue  # noqa: E402
 import feedback  # noqa: E402
 import fetch_page  # noqa: E402
+import gcal  # noqa: E402
 import golden  # noqa: E402
 import lib  # noqa: E402
 import picks  # noqa: E402
@@ -457,6 +459,24 @@ class Picks(unittest.TestCase):
             self.assertTrue(14 <= (friday - start).days < 21)
         self.assertEqual(picks.span(date(2027, 1, 29), 3), "Jan 29 to Feb 1")
 
+    def test_a_weekend_the_person_is_away_is_passed_over(self):
+        self.assertEqual(picks.weekend(date(2026, 12, 4)), date(2026, 12, 18))
+        self.assertEqual(picks.weekend(date(2026, 12, 4), {"2026-12-18", "2026-12-25"}), date(2027, 1, 1))
+        self.client({"away": ["2026-12-18"]})
+        self.assertEqual(picks.away(), {"2026-12-18"})
+
+    def test_a_trip_or_a_full_day_makes_a_weekend_away_and_a_chore_does_not(self):
+        day = lambda a, b, **more: {"start": {"date": a}, "end": {"date": b}, **more}
+        hour = lambda a, b, **more: {"start": {"dateTime": a + "-05:00"}, "end": {"dateTime": b + "-05:00"}, **more}
+        found = [day("2026-12-18", "2026-12-27"),  # a trip
+                 hour("2026-12-11T09:30:00", "2026-12-11T15:30:00"), hour("2026-12-12T07:50:00", "2026-12-12T08:00:00"),  # work, and a chore
+                 day("2027-01-02", "2027-01-03"),  # one whole day is a birthday or a holiday, not a trip
+                 hour("2027-01-09T10:00:00", "2027-01-09T16:00:00"),  # a Saturday that is full
+                 hour("2027-01-16T10:00:00", "2027-01-16T16:00:00", transparency="transparent"),
+                 hour("2027-01-23T10:00:00", "2027-01-23T16:00:00", attendees=[{"self": True, "responseStatus": "declined"}]),
+                 day("2027-01-28", "2027-01-30"), day("2027-02-07", "2027-02-10")]  # home on Friday, and leaving on Sunday
+        self.assertEqual(gcal.away(found, date(2026, 12, 4)), ["2026-12-18", "2026-12-25", "2027-01-08"])
+
     def test_responses_and_verdicts_move_from_the_state_into_the_files(self):
         picks.choose([(self.a, "Run by one family since 1979."), (self.b, "Plain.")], date(2026, 12, 11))
         run = lambda *args: subprocess.run([sys.executable, str(ROOT / "home/skills/localhost/feedback.py"), *args], capture_output=True, text=True).stdout
@@ -643,6 +663,25 @@ class Front(unittest.TestCase):
         threading.Thread(target=mote.serve_forever, daemon=True).start()
         self.addCleanup(mote.server_close)
         self.addCleanup(mote.shutdown)
+        class Google(BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+                test.google.append((self.command, self.path.split("?")[0], body or self.headers.get("Authorization")))
+                answer = ({"items": [{"start": {"date": test.trip.isoformat()}, "end": {"date": (test.trip + timedelta(days=5)).isoformat()}}]}
+                          if self.path.startswith("/events") else {"refresh_token": "kept-by-the-front", "access_token": "for-an-hour"})
+                self.send_response(400 if "code=wrong" in body else 200)
+                self.end_headers()
+                self.wfile.write(json.dumps(answer).encode())
+            do_POST = do_GET
+
+            def log_message(self, *a):
+                pass
+        today = date.today()
+        self.google, self.trip = [], today + timedelta(days=(4 - today.weekday()) % 7 + 14)  # a Friday
+        google = ThreadingHTTPServer(("127.0.0.1", 0), Google)
+        threading.Thread(target=google.serve_forever, daemon=True).start()
+        self.addCleanup(google.server_close)
+        self.addCleanup(google.shutdown)
         dist, store = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
         (dist / "index.html").write_text("<html>the app</html>")
         import socket
@@ -651,7 +690,9 @@ class Front(unittest.TestCase):
             self.port = s.getsockname()[1]
         self.site = f"http://localhost:{self.port}"
         self.env = {**{k: v for k, v in os.environ.items() if "proxy" not in k.lower()}, "MOTE_KEY": "m" * 16, "SITE": self.site,
-                    "MOTE_URL": f"http://127.0.0.1:{mote.server_port}", "APP_DIST": str(dist), "ACCOUNTS": str(store / "accounts.sqlite3")}
+                    "MOTE_URL": f"http://127.0.0.1:{mote.server_port}", "APP_DIST": str(dist), "ACCOUNTS": str(store / "accounts.sqlite3"),
+                    "GOOGLE_CLIENT_ID": "client", "GOOGLE_CLIENT_SECRET": "secret", **{f"GOOGLE_{name.upper()}_URL": f"http://127.0.0.1:{google.server_port}/{name}"
+                                                                                       for name in ("token", "events", "revoke")}}
         front = subprocess.Popen([sys.executable, str(ROOT / "bin" / "front"), str(self.port)], env=self.env, stdout=subprocess.PIPE, text=True)
         for done in (front.stdout.close, front.wait, front.kill):
             self.addCleanup(done)
@@ -706,7 +747,7 @@ class Front(unittest.TestCase):
         jar = cookie.split(";")[0]
         self.assertEqual(self.ask("GET", "/v1/state", cookie=jar)[0], 404)  # Sam has no state, and sees none of Robin's
         self.assertNotEqual(self.seen[-1][1]["user"], user)
-        self.assertEqual(self.ask("GET", "/v1/account", cookie=jar)[1], {"email": "sam@example.com", "passkeys": [], "tokens": []})
+        self.assertEqual(self.ask("GET", "/v1/account", cookie=jar)[1], {"email": "sam@example.com", "passkeys": [], "tokens": [], "calendar": None})
         _, sam, _ = self.ask("POST", "/v1/session", {"email": "sam@example.com", "password": "long enough", "app": True})
         self.assertEqual(self.ask("PATCH", "/v1/state", {"client": {}}, cookie=jar, origin="https://elsewhere.example")[0], 403)
         self.assertEqual(self.ask("PATCH", "/v1/state", {"client": {}}, cookie=jar, origin=self.site)[0], 200)
@@ -763,6 +804,41 @@ class Front(unittest.TestCase):
         status, said, _ = self.rpc(token, {"id": 7, "method": "tools/call", "params": {"name": name, "arguments": arguments}}, "2025-06-18")
         self.assertEqual(status, 200, said)
         return json.loads(said["result"]["content"][0]["text"]), said["result"]["isError"]
+
+    def test_an_account_connects_its_own_calendar_and_its_weekends_away_reach_its_state(self):
+        _, robin, _ = self.ask("POST", "/v1/account", {"email": "robin@example.com", "password": "long enough", "app": True, "invite": self.invite()})
+        _, sam, cookie = self.ask("POST", "/v1/account", {"email": "sam@example.com", "password": "long enough", "invite": self.invite()})
+        jar = cookie.split(";")[0]
+        self.assertEqual(self.ask("POST", "/v1/calendar", {})[0], 401)
+        status, made, _ = self.ask("POST", "/v1/calendar", {}, token=robin["token"])
+        ask = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(made["url"]).query))
+        self.assertEqual((status, ask["client_id"], ask["redirect_uri"], ask["scope"], ask["access_type"]),
+                         (200, "client", f"{self.site}/v1/calendar/callback", gcal.SCOPE, "offline"))
+        self.assertEqual(self.ask("GET", f"/v1/calendar/callback?state={ask['state']}&code=fine")[0], 200)  # it ends at the app
+        self.assertIn("code=fine", self.google[0][2])
+        self.assertEqual(self.google[1][:2] + self.google[2], ("POST", "/token", "GET", "/events", "Bearer for-an-hour"))
+        user = next(u for u, s in self.states.items() if "client" in s)
+        self.assertEqual(self.states[user]["client"]["away"], [self.trip.isoformat()])  # Fridays, and nothing of the events
+        self.assertEqual(self.ask("GET", "/v1/state", token=robin["token"])[1]["client"]["away"], [self.trip.isoformat()])
+        self.assertTrue(self.ask("GET", "/v1/account", token=robin["token"])[1]["calendar"]["read"])
+        self.assertNotIn("kept-by-the-front", json.dumps(self.ask("GET", "/v1/account", token=robin["token"])[1]))
+        self.ask("GET", f"/v1/calendar/callback?state={ask['state']}&code=fine")  # a ticket works once
+        self.assertEqual(len(self.google), 3)
+
+        # A ticket made in a browser works only in that browser: no one is led to connect a calendar to another's account.
+        state = lambda: dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.ask("POST", "/v1/calendar", {}, cookie=jar)[1]["url"]).query))["state"]
+        self.ask("GET", f"/v1/calendar/callback?state={state()}&code=fine")
+        self.assertIsNone(self.ask("GET", "/v1/account", cookie=jar)[1]["calendar"])
+        self.ask("GET", f"/v1/calendar/callback?state={state()}&code=wrong", cookie=jar)  # Google does not take the code
+        self.assertIsNone(self.ask("GET", "/v1/account", cookie=jar)[1]["calendar"])
+        self.ask("GET", f"/v1/calendar/callback?state={state()}&code=fine", cookie=jar)
+        self.assertTrue(self.ask("GET", "/v1/account", cookie=jar)[1]["calendar"])
+
+        status, shown, _ = self.ask("DELETE", "/v1/calendar", token=robin["token"])
+        self.assertEqual((status, shown["calendar"]), (200, None))
+        self.assertEqual(self.google[-1][:2], ("POST", "/revoke"))
+        self.assertIsNone(self.states[user]["client"]["away"])
+        self.assertTrue(self.ask("GET", "/v1/account", cookie=jar)[1]["calendar"])  # Sam's is Sam's
 
     def test_an_agent_token_reads_its_own_account_through_mcp_and_nothing_else(self):
         fresh()

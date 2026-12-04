@@ -68,10 +68,19 @@ def houses(user=None, friday=None):
     return out
 
 
-def weekend(today=None):
-    """The Friday of the first weekend that is two weeks away or more: time to book, and still this month's trip."""
+def away():
+    """The Fridays of the weekends that a person the picks are for is away: the app's server reads them from the
+    calendar that the person connected, and writes them in `client.away` of the state. No calendar is no Friday."""
+    users = {lib.region(folder)["user"] for folder in lib.regions()}
+    return {day for user in users for day in (session.state(user).get("client") or {}).get("away") or [] if isinstance(day, str)}
+
+
+def weekend(today=None, gone=()):
+    """The Friday of the first weekend that is two weeks away or more: time to book, and still this month's trip.
+    A weekend the person is away is passed over, for the next one that is free, up to eight weeks on."""
     day = (today or date.today()) + timedelta(days=14)
-    return day + timedelta(days=(4 - day.weekday()) % 7)
+    first = day + timedelta(days=(4 - day.weekday()) % 7)
+    return next((f for f in (first + timedelta(weeks=n) for n in range(8)) if f.isoformat() not in gone), first)
 
 
 def card(slug, region, keys, body, why, friday):
@@ -107,12 +116,12 @@ def price(keys):
 
 
 def candidates():
-    seen = picked()
+    seen, friday = picked(), weekend(gone=away())
     rows = [f"{slug} | {keys['name']} | {keys['town']} | {keys['drive_minutes']} min | {price(keys)} | sleeps {keys['sleeps']}"
             f" | trust {keys['trust_score']} | regions/{region['folder'].name}/properties/{slug}.md"
-            for slug, region, keys, _ in houses(friday=weekend()) if slug not in seen]
+            for slug, region, keys, _ in houses(friday=friday) if slug not in seen]
     if rows:
-        print(f"{len(rows)} houses can be picked. The weekend starts on Friday {weekend().isoformat()} unless you name another.\n" + "\n".join(rows))
+        print(f"{len(rows)} houses can be picked. The weekend starts on Friday {friday.isoformat()} unless you name another.\n" + "\n".join(rows))
     return 0
 
 
@@ -155,7 +164,7 @@ def main(argv):
     if argv[:1] == ["candidates"]:
         return candidates()
     if argv[:1] == ["set"]:
-        rest, friday = argv[1:], weekend()
+        rest, friday = argv[1:], weekend(gone=away())
         if rest[:1] == ["--weekend"]:
             friday, rest = date.fromisoformat(rest[1]), rest[2:]
         if len(rest) % 2:

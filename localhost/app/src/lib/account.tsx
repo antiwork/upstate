@@ -6,7 +6,8 @@ import { newPasskey, signWithPasskey, type MakeOptions, type UseOptions } from '
 
 export type Passkey = { id: string; created: number; used: number | null }; // times in seconds
 export type Token = { id: string; created: number; used: number | null }; // an agent token, for MCP: only the server has it
-export type Account = { email: string; passkeys: Passkey[]; tokens: Token[] };
+export type Calendar = { created: number; read: number | null }; // a Google Calendar that is connected: only the server has its token
+export type Account = { email: string; passkeys: Passkey[]; tokens: Token[]; calendar: Calendar | null };
 type Signed = Account & { token?: string }; // the phone app's session comes as a token
 
 type Accounts = {
@@ -21,6 +22,9 @@ type Accounts = {
   removePasskey: (id: string) => Promise<void>;
   makeToken: () => Promise<{ id: string; token: string }>; // a new agent token, which the server gives this once
   removeToken: (id: string) => Promise<void>;
+  calendarUrl: () => Promise<string>; // where to sign in with Google, to connect this account's own calendar
+  removeCalendar: () => Promise<void>;
+  again: () => Promise<void>; // ask the server for the account once more
   signOut: () => Promise<void>;
   leave: () => Promise<void>; // the account and its state, deleted
   lost: () => void; // the server said the session is over
@@ -34,7 +38,7 @@ export function useAccount() {
   return accounts;
 }
 
-const shown = ({ email, passkeys, tokens }: Account): Account => ({ email, passkeys, tokens: tokens ?? [] });
+const shown = ({ email, passkeys, tokens, calendar }: Account): Account => ({ email, passkeys, tokens: tokens ?? [], calendar: calendar ?? null });
 const app = !inBrowser; // asks for a token, not a cookie
 
 export function AccountProvider({ children }: { children: ReactNode }) {
@@ -116,6 +120,16 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     setAccount(shown(await call<Account>('DELETE', `/v1/tokens/${encodeURIComponent(id)}`)));
   }, []);
 
+  const calendarUrl = useCallback(async () => (await call<{ url: string }>('POST', '/v1/calendar', {})).url, []);
+
+  const removeCalendar = useCallback(async () => {
+    setAccount(shown(await call<Account>('DELETE', '/v1/calendar')));
+  }, []);
+
+  const again = useCallback(async () => {
+    setAccount(shown(await call<Account>('GET', '/v1/account')));
+  }, []);
+
   const signOut = useCallback(async () => {
     try {
       await call('DELETE', '/v1/session');
@@ -146,11 +160,14 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       removePasskey,
       makeToken,
       removeToken,
+      calendarUrl,
+      removeCalendar,
+      again,
       signOut,
       leave,
       lost,
     }),
-    [account, problem, signIn, join, signInWithPasskey, addPasskey, removePasskey, makeToken, removeToken, signOut, leave, lost],
+    [account, problem, signIn, join, signInWithPasskey, addPasskey, removePasskey, makeToken, removeToken, calendarUrl, removeCalendar, again, signOut, leave, lost],
   );
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }

@@ -23,8 +23,9 @@ EXTRACTED = {"name": str, "town": str, "sleeps": int, "kitchen": bool, "min_nigh
 UNKNOWN = "unknown"  # a price the site does not state. Most sites keep their rates inside a booking widget
 PROOF = 200  # the most characters of one quote: the shortest part of the page that proves the fact
 VERIFIED = {"drive_minutes": int, "trust_score": int, "airbnb_checked": str}
-ORDER = ["name", "town", "drive_minutes", "sleeps", "kitchen", "min_nights", "price_from", "booking_url", "manager", "source",
-         "trust_score", "airbnb_checked", "last_checked"]
+OPTIONAL = ("open", "also_on_airbnb")  # the season the site states, and what the Airbnb check found
+ORDER = ["name", "town", "drive_minutes", "sleeps", "kitchen", "min_nights", "price_from", "open", "booking_url", "manager", "source",
+         "trust_score", "also_on_airbnb", "airbnb_checked", "last_checked"]
 
 
 def is_date(text):
@@ -64,6 +65,8 @@ def problems(keys, body, verified):
     for name in ("last_checked", *(("airbnb_checked",) if verified else ())):
         if isinstance(keys.get(name), str) and keys[name] and not is_date(keys[name]):
             out.append(f"`{name}` is not a date like 2026-12-01")
+    if keys.get("open") not in (None, "") and not lib.is_season(keys["open"]):
+        out.append(f"`open` is {keys['open']!r}: `all year`, or the first and the last day of the season as `04-15 to 10-15`")
     if ok("trust_score") and not 0 <= keys["trust_score"] <= 100:
         out.append("`trust_score` is not between 0 and 100")
     if len(lib.section(body, "Description")) < 40:
@@ -125,6 +128,8 @@ def write(folder, record):
     photos = [p for p in record.get("photos") or [] if isinstance(p, str)]
     keys = {k: record.get(k) for k in [*EXTRACTED, "price_from"] if k != "last_checked"}
     keys["last_checked"] = lib.today()
+    if record.get("open"):
+        keys["open"] = record["open"]
     if keys.get("price_from") is None and "price_from" in record:
         keys["price_from"] = UNKNOWN  # null is the extractor saying that the site states no price
     missing, evidence = unproven(record, keys, photos)
@@ -140,7 +145,7 @@ def write(folder, record):
     kept = folder / "properties" / f"{name}.md"
     if kept.exists():  # a refresh of a verified house: the price and the text change, what the verifier found stays
         old, _ = lib.read(kept)
-        save(kept, {**keys, **{k: old[k] for k in VERIFIED if k in old}}, body)
+        save(kept, {**keys, **{k: old[k] for k in (*VERIFIED, "also_on_airbnb") if k in old}}, body)
         path = kept
     else:
         path = folder / "candidates" / f"{name}.md"

@@ -11,8 +11,10 @@
     crawlqueue.py add <region> <url> <note>    a property page found on the way, such as one house of a manager
     crawlqueue.py drop <region> <url> <why>    this address is not a house we keep
     crawlqueue.py count <region>"""
+import contextlib
 import re
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -22,6 +24,34 @@ LINE = re.compile(r"- \[(.)\] (\S+)(?: \| (.*))?")
 OFFERED = re.compile(r" \(offered (\d+)\)$")
 TRIES = 2
 HEAD = "Crawl queue. One line for each address the crawl found. `[ ]` is still to visit, `[x]` was kept, `[-]` was dropped.\n\n"
+
+
+@contextlib.contextmanager
+def locked(folder):
+    """One writer of queue.txt at a time. Two extractors that run side by side each read the file, change a line and
+    write it all back, and the second lost the first one's line. A folder is the lock, since making one is atomic on
+    every filesystem, a mount of a container included. A lock older than a minute was left by a run that died."""
+    lock = Path(folder) / ".queue.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    while True:
+        try:
+            lock.mkdir()
+            break
+        except FileExistsError:
+            try:
+                if time.time() - lock.stat().st_mtime > 60:
+                    lock.rmdir()
+                    continue
+            except OSError:
+                continue
+            time.sleep(0.05)
+    try:
+        yield
+    finally:
+        try:
+            lock.rmdir()
+        except OSError:
+            pass
 
 
 def load(folder):
@@ -42,20 +72,22 @@ def store(folder, rows):
 
 def add(folder, urls, note):
     """Add the addresses that are new and can be a host's own site. Returns how many were new."""
-    rows, new = load(folder), 0
-    for url in urls:
-        if lib.is_direct(url) and (u := lib.normal(url)) not in rows:
-            rows[u] = [" ", note]
-            new += 1
-    if new:
-        store(folder, rows)
-    return new
+    with locked(folder):
+        rows, new = load(folder), 0
+        for url in urls:
+            if lib.is_direct(url) and (u := lib.normal(url)) not in rows:
+                rows[u] = [" ", note]
+                new += 1
+        if new:
+            store(folder, rows)
+        return new
 
 
 def mark(folder, url, sign, note):
-    rows = load(folder)
-    rows[lib.normal(url)] = [sign, " ".join(note.split())]
-    store(folder, rows)
+    with locked(folder):
+        rows = load(folder)
+        rows[lib.normal(url)] = [sign, " ".join(note.split())]
+        store(folder, rows)
 
 
 def pending(folder, n=None):
@@ -65,19 +97,20 @@ def pending(folder, n=None):
 def offer(folder, n):
     """The next n addresses for the extractor, each counted as offered once more. One that was offered before as often
     as it may be is dropped here: nothing came of it."""
-    rows, out = load(folder), []
-    for url, row in rows.items():
-        if row[0] != " ":
-            continue
-        tries = int(m[1]) if (m := OFFERED.search(row[1])) else 0
-        note = OFFERED.sub("", row[1])
-        if tries >= TRIES:
-            row[:] = ["-", f"dropped: not resolved after {TRIES} tries ({note})"]
-        elif len(out) < n:
-            row[1] = f"{note} (offered {tries + 1})"
-            out.append((url, note))
-    store(folder, rows)
-    return out
+    with locked(folder):
+        rows, out = load(folder), []
+        for url, row in rows.items():
+            if row[0] != " ":
+                continue
+            tries = int(m[1]) if (m := OFFERED.search(row[1])) else 0
+            note = OFFERED.sub("", row[1])
+            if tries >= TRIES:
+                row[:] = ["-", f"dropped: not resolved after {TRIES} tries ({note})"]
+            elif len(out) < n:
+                row[1] = f"{note} (offered {tries + 1})"
+                out.append((url, note))
+        store(folder, rows)
+        return out
 
 
 def main(argv):

@@ -103,7 +103,7 @@ class Schema(unittest.TestCase):
 
     def test_a_record_with_a_missing_field_fails(self):
         keys, body = lib.read(HAND)
-        for name in schema.ORDER:
+        for name in [k for k in schema.ORDER if k not in schema.OPTIONAL]:
             wrong = schema.problems({k: v for k, v in keys.items() if k != name}, body, verified=True)
             self.assertTrue(any(f"`{name}` is missing" in w for w in wrong), name)
         self.assertTrue(schema.problems(keys, "## Description\nshort\n", verified=True))
@@ -314,20 +314,28 @@ class Verify(unittest.TestCase):
         self.assertTrue(60 < keys["drive_minutes"] <= 180)
         self.assertFalse((FOLDER / "candidates" / f"{self.slug}.md").exists())
 
-    def test_a_house_on_airbnb_is_dropped_not_labelled(self):
+    def test_a_house_on_airbnb_is_kept_and_says_so(self):
         outside(self, search=[{"url": "https://www.airbnb.com/rooms/123", "title": "The Mill House - Houses for Rent in Milltown", "description": "Entire home"}])
-        self.assertIn("0 verified, 1 dropped", verify.verify(FOLDER))
-        self.assertFalse(self.kept())
-        self.assertFalse((FOLDER / "candidates" / f"{self.slug}.md").exists())
-        sign, note = crawlqueue.load(FOLDER)["https://millhouse.example.org"]
-        self.assertEqual(sign, "-")
-        self.assertIn("on Airbnb", note)
+        self.assertIn("1 verified, 0 dropped", verify.verify(FOLDER))
+        self.assertIs(lib.read(FOLDER / "properties" / f"{self.slug}.md")[0]["also_on_airbnb"], True)
 
     def test_another_house_on_airbnb_does_not_drop_this_one(self):
         outside(self, search=[{"url": "https://www.airbnb.com/rooms/9", "title": "Creekside Cabin in Milltown", "description": "A house near the old mill"},
                               {"url": "https://blog.example.com/mill-house", "title": "The Mill House, Milltown", "description": "not on airbnb"}])
         verify.verify(FOLDER)
         self.assertTrue(self.kept())
+        self.assertNotIn("also_on_airbnb", lib.read(FOLDER / "properties" / f"{self.slug}.md")[0])
+
+    def test_a_house_on_the_site_of_a_manager_is_scored_on_the_listing_of_the_manager(self):
+        outside(self)
+        sources.places = lambda query, lodging=False: [LISTING] if query.startswith("The Hale family") else [{**LISTING, "website": ""}]
+        self.assertIn("1 verified", verify.verify(FOLDER))
+        self.assertEqual(lib.read(FOLDER / "properties" / f"{self.slug}.md")[0]["trust_score"], 98)
+
+    def test_a_drive_a_few_minutes_over_still_passes(self):
+        region = lib.region(FOLDER)
+        self.assertFalse(lib.too_far(190, region))
+        self.assertTrue(lib.too_far(196, region))
 
     def test_a_house_under_the_trust_threshold_is_dropped(self):
         outside(self, places=[{**LISTING, "website": ""}], registered=date.today() - timedelta(days=200))
@@ -346,7 +354,7 @@ class Verify(unittest.TestCase):
         self.assertIn("1 to try again", verify.verify(FOLDER))
         self.assertTrue((FOLDER / "candidates" / f"{self.slug}.md").exists())
 
-    def test_a_verified_house_that_turns_up_on_airbnb_later_is_dropped(self):
+    def test_a_verified_house_that_turns_up_on_airbnb_later_says_so(self):
         outside(self)
         verify.verify(FOLDER)
         path = FOLDER / "properties" / f"{self.slug}.md"
@@ -354,7 +362,7 @@ class Verify(unittest.TestCase):
         schema.save(path, {**keys, "airbnb_checked": (date.today() - timedelta(days=31)).isoformat()}, body)
         sources.search = lambda *a, **k: [{"url": "https://airbnb.com/rooms/1", "title": "The Mill House", "description": ""}]
         verify.verify(FOLDER)
-        self.assertFalse(self.kept())
+        self.assertIs(lib.read(path)[0]["also_on_airbnb"], True)
 
     def test_trust_is_age_maps_and_reviews(self):
         day = date(2026, 1, 1)
@@ -387,6 +395,15 @@ class Picks(unittest.TestCase):
         self.assertEqual(sorted(slug for slug, *_ in picks.houses()), sorted([self.a, self.b]))
         self.assertEqual(picks.choose([("too-dear-milltown-ny", "cheap")], date(2026, 12, 11)), 1)
         self.assertEqual(picks.months(), [])
+
+    def test_a_house_is_never_picked_for_a_weekend_outside_its_season(self):
+        summer = verified("Summer Cabin", open="04-15 to 10-15")
+        self.assertNotIn(summer, [slug for slug, *_ in picks.houses(friday=date(2026, 12, 11))])
+        self.assertIn(summer, [slug for slug, *_ in picks.houses(friday=date(2026, 6, 12))])
+        self.assertNotIn(summer, [slug for slug, *_ in picks.houses(friday=date(2026, 10, 14))])  # the last night is past the season
+        self.assertIn(verified("Winter Lodge", open="11-01 to 03-31"), [slug for slug, *_ in picks.houses(friday=date(2026, 12, 11))])
+        self.assertEqual(picks.choose([(summer, "Let by one family since 1979.")], date(2026, 12, 11)), 1)
+        self.assertTrue(schema.problems({**lib.read(FOLDER / "properties" / f"{summer}.md")[0], "open": "summer"}, "", True)[0].startswith("`open`"))
 
     def test_a_house_with_no_stated_price_can_be_picked_and_says_so(self):
         quiet = verified("No Price House", price_from="unknown")

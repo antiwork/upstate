@@ -25,7 +25,24 @@ NOT_DIRECT = ("airbnb.", "abnb.me", "vrbo.com", "homeaway.", "booking.com", "exp
               "facebook.com", "instagram.com", "yelp.com", "google.com", "youtube.com", "pinterest.", "x.com", "twitter.com",
               "linkedin.com", "tiktok.com", "reddit.com", "zillow.com", "realtor.com", "trulia.com", "hipcamp.com",
               "glampinghub.com", "vacasa.com", "evolve.com", "flipkey.com", "kayak.", "trivago.", "agoda.", "hotwire.com",
-              "priceline.com", "wikipedia.org", "nytimes.com", "cntraveler.com", "timeout.com", "thrillist.com")
+              "priceline.com", "wikipedia.org", "nytimes.com", "cntraveler.com", "timeout.com", "thrillist.com",
+              # Listing sites that resell or scrape other hosts' houses: the first real crawl queued 150 of these in 351.
+              "bluepillow.com", "hometogo.", "cozycozy.com", "rentbyowner.com", "byowner.com", "newyorkrentalbyowner.com",
+              "vacationcottage.com", "freecancellations.com", "houfy.com", "holidayhomes.com", "tripping.com",
+              "a1vacationhomes.com", "vacationrenter.com", "hichee.com", "findamericanrentals.com", "whimstay.com",
+              "wimdu.", "redawning.com", "findrentals.com", "vacationhomerents.com", "vacationsrental.com",
+              "rentalsource.com", "plumguide.com", "wander.com", "avantstay.com", "sabbaticalhomes.com", "bringfido.com",
+              "peerspace.com", "orbitz.com", "despegar.com", "marriott.com", "sunoutdoors.com", "fivestarrelax.com",
+              "holidaykeepers.com", "bookdirectvacationrental.com", "rentacaza.com", "stay30.com",
+              # Homes to rent by the year or to buy, not for a weekend.
+              "redfin.com", "homes.com", "rent.com", "compass.com", "apartments.com", "apartmenthomeliving.com",
+              "forrent.com", "zumper.com", "forsalebyowner.com", "renttoownlabs.com",
+              # Software for hosts and writing about them, not houses. A host's own site on a builder's subdomain
+              # (name.lodgify.com) still passes: only the bare domain is named here.
+              "capterra.com", "hosthub.com", "igms.com", "stayfi.com", "usewheelhouse.com", "stewardengine.com",
+              "homerunner.io", "deckard.com", "hoteltechnologynews.com", "therealestatecpa.com", "savvy.com",
+              "chronogram.com", "fieldmag.com", "remodelista.com")
+BARE = ("lodgify.com", "ownerrez.com", "hostaway.com")  # the builder itself; a host's subdomain of it is a host's site
 
 
 class Blocked(Exception):
@@ -44,6 +61,8 @@ def is_direct(url):
     """Whether a URL can be a host's own site: http(s), and not a platform or a directory."""
     h = host(url)
     if "." not in h:
+        return False
+    if h in BARE:
         return False
     for name in NOT_DIRECT:  # `airbnb.` is the label in any country; `vrbo.com` is that site and what is under it
         if (name[:-1] in h.split(".")) if name.endswith(".") else (h == name or h.endswith("." + name)):
@@ -229,6 +248,31 @@ def drive_minutes(lat1, lng1, lat2, lng2):
     a, b, d = math.radians(lat1), math.radians(lat2), math.radians(lng2 - lng1)
     arc = 2 * math.asin(math.sqrt(math.sin((b - a) / 2) ** 2 + math.cos(a) * math.cos(b) * math.sin(d / 2) ** 2))
     return round(3959 * arc * 1.3 / 45 * 60)
+
+
+DRIVE_SLACK = 15  # minutes over the longest drive that still pass: the drive is an estimate, and it is wrong by this much
+
+
+def too_far(minutes, region):
+    return minutes > region["max_drive_hours"] * 60 + DRIVE_SLACK
+
+
+SEASON = re.compile(r"(\d\d)-(\d\d) to (\d\d)-(\d\d)")
+
+
+def is_season(text):
+    """`all year`, or the first and the last day a house takes guests, as `04-15 to 10-15`."""
+    m = SEASON.fullmatch(str(text))
+    return text == "all year" or bool(m and all(1 <= int(a) <= 12 and 1 <= int(b) <= 31 for a, b in (m.groups()[:2], m.groups()[2:])))
+
+
+def open_on(text, day):
+    """Whether a house with this season takes guests on this day. No season stated is a house that is open."""
+    m = SEASON.fullmatch(str(text or ""))
+    if not m:
+        return True
+    first, last, now = m.group(1, 2), m.group(3, 4), (f"{day.month:02d}", f"{day.day:02d}")
+    return first <= now <= last if first <= last else now >= first or now <= last
 
 
 def today():

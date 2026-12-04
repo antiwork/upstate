@@ -99,8 +99,8 @@ export default function Property() {
           <Rule />
           <View style={styles.facts}>
             <Fact icon="car-outline" value={drive(pick.drive_minutes)} label="Drive" />
-            <Fact icon="calendar-outline" value={weekendSpan(pick.weekend, pick.nights)} label={nights(pick.nights)} />
-            <Fact icon="globe-outline" value={host} label="Booking" />
+            <Fact icon="calendar-outline" value={weekendSpan(pick.weekend, pick.nights)} label={`${nights(pick.nights)} · ${pick.dates === 'open' ? 'open when last checked' : 'check dates on site'}`} />
+            <Fact icon="globe-outline" value={host} label={pick.also_on_airbnb ? 'Booking · also on Airbnb' : 'Booking'} />
           </View>
           <Rule />
           <View style={styles.block}>
@@ -122,7 +122,7 @@ export default function Property() {
       </ScrollView>
       <View style={[styles.bar, shadow.bar, { backgroundColor: theme.card, paddingBottom: insets.bottom + 12 }]}>
         <View style={[styles.barRow, wide && styles.barWide]}>
-          <Price from={pick.price_from} stacked />
+          <Price from={pick.price_from} total={pick.dates === 'open' ? pick.nights_total : null} nights={pick.nights} stacked />
           <Book pick={pick} />
         </View>
       </View>

@@ -18,7 +18,8 @@
 # The keys stay on this server, in files that only root reads:
 #   sandbox/.env                 ANTHROPIC_API_KEY, SEARCH_API_KEY, GOOGLE_PLACES_KEY: you fill these in. For Claude
 #                                on Amazon Bedrock, leave ANTHROPIC_API_KEY empty and set BEDROCK_REGION=us-east-2
-#   /etc/localhost/serve.env     MOTE_KEY, made here
+#   /etc/localhost/serve.env     MOTE_KEY, made here. For accounts to connect their Google Calendar, add GOOGLE_CLIENT_ID and
+#                                GOOGLE_CLIENT_SECRET of an OAuth client whose redirect address is <site>/v1/calendar/callback
 #   /etc/localhost/agents.env    the cost cap of one tick, and the time zone of the calendar
 #   /etc/localhost/model.env     with Bedrock, the token and the address of localhost-model for the agents, made here
 # The accounts are in /var/lib/localhost/accounts.sqlite3, which only the owner of the repository reads: each with

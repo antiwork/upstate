@@ -16,8 +16,11 @@ mote stays here.
 Another agent of the person, Claude or one of their own, uses Localhost through MCP at /mcp: the tools of bin/mcp, over
 HTTP, for the regions of that account's user alone. It sends an agent token, which the account makes in the app and sees
 once, as a bearer token. A session does not work there, and an agent token works nowhere else. Each POST is one JSON-RPC
-message and gets one JSON answer; there is no stream and no MCP session to keep. The standard library, and py_webauthn
-for passkeys."""
+message and gets one JSON answer; there is no stream and no MCP session to keep.
+
+An account can connect its own Google Calendar (bin/gcal.py): it signs in with Google, the token Google gives stays in
+the accounts file, and the Fridays of the weekends its person is away go into `client.away` of its state, where the
+picks read them. They are read again twice a day. The standard library, and py_webauthn for passkeys."""
 import http.cookies
 import importlib.machinery
 import importlib.util
@@ -36,6 +39,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import auth  # noqa: E402
+import gcal  # noqa: E402
 from auth import Refused  # noqa: E402
 
 DIST = Path(os.environ.get("APP_DIST") or Path(__file__).resolve().parent.parent / "app" / "dist").resolve()
@@ -70,6 +74,31 @@ def mote(method, path, body=None):
         except (ValueError, TypeError):
             return 502, b'{"error": "The agent answered something else than a state."}'
     return status, answer
+
+
+def read_calendar(accounts, account, refresh):
+    """Write the weekends away of one account into its state. A token that Google no longer takes is removed."""
+    user = urllib.parse.urlencode({"user": account["user"]})
+    try:
+        gone = gcal.away(gcal.events(refresh))
+    except gcal.Gone:
+        accounts.disconnect(account)
+        mote("PATCH", f"/v1/state?{user}", b'{"client": {"away": null}}')
+        return False
+    mote("PATCH", f"/v1/state?{user}", json.dumps({"client": {"away": gone}}).encode())
+    accounts.calendar_read(account)
+    return True
+
+
+def calendars(accounts, every=12 * 3600):
+    """Read every connected calendar again, twice a day, for as long as the front runs."""
+    while True:
+        for account, refresh in accounts.calendars():
+            try:
+                read_calendar(accounts, account, refresh)
+            except Exception:  # one calendar that cannot be read now does not stop the others
+                traceback.print_exc()
+        threading.Event().wait(every)
 
 
 def tools(loaded={}):
@@ -113,6 +142,8 @@ class Front(BaseHTTPRequestHandler):
                 return self.state()
             if path == "/mcp":
                 return self.mcp()
+            if path == "/v1/calendar/callback" and self.command == "GET":
+                return self.connected()
             if path.startswith("/v1/passkeys/") and path != "/v1/passkeys/challenge" and self.command == "DELETE":
                 return self.unkey(urllib.parse.unquote(path.removeprefix("/v1/passkeys/")))
             if path.startswith("/v1/tokens/") and self.command == "DELETE":
@@ -249,6 +280,8 @@ class Front(BaseHTTPRequestHandler):
                 status, _ = mote("PATCH", f"/v1/state?{user}", b'{"client": null}')
             if status not in (200, 404):
                 raise Refused(502, "The agent is not reachable, so nothing was deleted. Try again.")
+        if refresh := self.accounts.calendar(account):
+            gcal.revoke(refresh)
         self.accounts.remove(account)
         return self.give(200, {}, cookie="")
 
@@ -282,6 +315,48 @@ class Front(BaseHTTPRequestHandler):
         self.body()
         account = self.account()
         self.accounts.remove_token(account, name)
+        return self.give(200, self.accounts.describe(account))
+
+    def connect(self):  # POST /v1/calendar: where to go to sign in with Google, for this account's own calendar
+        self.fields()
+        account = self.account()
+        browser = not self.headers.get("Authorization", "").startswith("Bearer ")
+        try:
+            return self.give(200, {"url": gcal.url(self.accounts.origin, self.accounts.ticket(("calendar", browser), account["id"]))})
+        except gcal.Unset:
+            raise Refused(501, "Google Calendar is not set up here.") from None
+
+    def connected(self):
+        """GET /v1/calendar/callback: Google sends the person back here. The ticket says whose calendar it is; a ticket
+        made in a browser works only in a browser signed in to that account, so no one is led to connect their
+        calendar to the account of another."""
+        ask = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))
+        done = lambda how: self.answer(303, b"", headers={"Location": f"{self.accounts.origin}/account?calendar={how}"})
+        try:
+            account, browser = self.accounts.returned(ask.get("state"))
+            if not account or (browser and (self.accounts.signed_in(self.token()) or {"id": None})["id"] != account["id"]):
+                return done("refused")
+            if "code" not in ask:
+                return done("refused")
+            refresh = gcal.exchange(ask["code"], self.accounts.origin)
+        except (Refused, gcal.Gone, gcal.Unset):
+            return done("refused")
+        except OSError:
+            return done("unreachable")
+        self.accounts.connect(account, refresh)
+        try:
+            read_calendar(self.accounts, account, refresh)
+        except Exception:  # connected; the weekends are read at the next round
+            traceback.print_exc()
+        return done("connected")
+
+    def disconnect(self):  # DELETE /v1/calendar: the token goes back to Google and leaves here, and so do the weekends
+        self.body()
+        account = self.account()
+        if refresh := self.accounts.calendar(account):
+            gcal.revoke(refresh)
+            self.accounts.disconnect(account)
+            mote("PATCH", f"/v1/state?{urllib.parse.urlencode({'user': account['user']})}", b'{"client": {"away": null}}')
         return self.give(200, self.accounts.describe(account))
 
     def mcp(self):
@@ -331,7 +406,8 @@ API = {("POST", "/v1/account"): Front.join, ("GET", "/v1/account"): Front.me, ("
        ("POST", "/v1/session"): Front.sign_in, ("DELETE", "/v1/session"): Front.sign_out,
        ("POST", "/v1/session/challenge"): Front.challenge, ("POST", "/v1/session/passkey"): Front.sign_in_with_passkey,
        ("POST", "/v1/passkeys/challenge"): Front.key_options, ("POST", "/v1/passkeys"): Front.add_key,
-       ("POST", "/v1/waitlist"): Front.wait, ("POST", "/v1/tokens"): Front.make_token}
+       ("POST", "/v1/waitlist"): Front.wait, ("POST", "/v1/tokens"): Front.make_token,
+       ("POST", "/v1/calendar"): Front.connect, ("DELETE", "/v1/calendar"): Front.disconnect}
 
 
 def main(argv):
@@ -342,6 +418,7 @@ def main(argv):
     site = os.environ.get("SITE") or f"http://localhost:{port}"
     Front.accounts = auth.Accounts(auth.STORE, site)
     print(f"http://127.0.0.1:{port}  (web build: {DIST}, agent: {MOTE}, site: {site}, accounts: {auth.STORE})", flush=True)  # a pipe holds it until exit
+    threading.Thread(target=calendars, args=(Front.accounts,), daemon=True).start()
     ThreadingHTTPServer((os.environ.get("FRONT_HOST", "127.0.0.1"), port), Front).serve_forever()
 
 

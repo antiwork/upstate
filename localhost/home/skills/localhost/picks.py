@@ -8,7 +8,8 @@
                                             sets the display of the user's session, one key per property, and sends the push
 
 A house can be picked when it passes the check, is at or above the trust threshold, fits the budget and the party of
-its region file, takes guests on the weekend of the picks, and was never picked before. A house whose site states no price can be picked too: its card says so.
+its region file, takes guests on the weekend of the picks, is not taken on it by its own calendar where dates.py can
+read one, and was never picked before. A house whose site states no price can be picked too: its card says so.
 `set` refuses any other house, and a line of reasons that is a cliche."""
 import re
 import sys
@@ -16,6 +17,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
+import dates
 import lib
 import property as schema
 import session
@@ -83,8 +85,9 @@ def weekend(today=None, gone=()):
     return next((f for f in (first + timedelta(weeks=n) for n in range(8)) if f.isoformat() not in gone), first)
 
 
-def card(slug, region, keys, body, why, friday):
-    return {"name": keys["name"], "town": keys["town"], "region": region["folder"].name, "drive_minutes": keys["drive_minutes"],
+def card(slug, region, keys, body, why, friday, found=None):
+    return {**{k: v for k, v in (found or {}).items() if k in ("dates", "nights_total")},
+            "name": keys["name"], "town": keys["town"], "region": region["folder"].name, "drive_minutes": keys["drive_minutes"],
             "sleeps": keys["sleeps"], "min_nights": keys["min_nights"], "manager": keys["manager"],
             "booking_url": keys["booking_url"], **({"also_on_airbnb": True} if keys.get("also_on_airbnb") else {}), "photos": lib.items(body, "Photos")[:PHOTOS], "why": why,
             # A price that is not stated is left out: the app then says so. A null would be dropped by the merge anyway.
@@ -117,9 +120,12 @@ def price(keys):
 
 def candidates():
     seen, friday = picked(), weekend(gone=away())
-    rows = [f"{slug} | {keys['name']} | {keys['town']} | {keys['drive_minutes']} min | {price(keys)} | sleeps {keys['sleeps']}"
-            f" | trust {keys['trust_score']} | regions/{region['folder'].name}/properties/{slug}.md"
-            for slug, region, keys, _ in houses(friday=friday) if slug not in seen]
+    rows = []
+    for slug, region, keys, _ in houses(friday=friday):
+        found = {} if slug in seen else dates.read(keys, friday, region)
+        if slug not in seen and found.get("dates") != dates.TAKEN:  # a house that is taken that weekend is not offered
+            rows.append(f"{slug} | {keys['name']} | {keys['town']} | {keys['drive_minutes']} min | {price(keys)} | {dates.line(found)} | sleeps {keys['sleeps']}"
+                        f" | trust {keys['trust_score']} | regions/{region['folder'].name}/properties/{slug}.md")
     if rows:
         print(f"{len(rows)} houses can be picked. The weekend starts on Friday {friday.isoformat()} unless you name another.\n" + "\n".join(rows))
     return 0
@@ -139,11 +145,14 @@ def choose(pairs, friday):
             wrong.append(f"{slug}: no line on why this one")
         if said := [c for c in CLICHES if c in why.lower()]:
             wrong.append(f"{slug}: the line says \"{said[0]}\", which is true of every house. Say what is true of this one")
+    read = {} if wrong else {slug: dates.read(can[slug][1], friday, can[slug][0]) for slug, _ in pairs}
+    wrong += [f"{slug}: taken on {span(friday, can[slug][0]['nights'])} by its own calendar ({found['read_at']})"
+              for slug, found in read.items() if found.get("dates") == dates.TAKEN]
     if wrong:
         print("nothing set:" + "".join(f"\n  - {w}" for w in wrong))
         return 1
     month = friday.strftime("%Y-%m")
-    chosen = {slug: card(slug, *can[slug], why.strip(), friday) for slug, why in pairs}
+    chosen = {slug: card(slug, *can[slug], why.strip(), friday, read[slug]) for slug, why in pairs}
     store(PICKS / f"{month}.md", {"month": month, "weekend": friday.isoformat(), "sent": lib.today()},
           {slug: {"name": c["name"], "town": c["town"], "region": c["region"], "why": c["why"], "response": ""} for slug, c in chosen.items()})
     users = {region["user"]: region["nights"] for _, region, _, _ in houses()} or {lib.region(f)["user"]: lib.region(f)["nights"] for f in lib.regions()}

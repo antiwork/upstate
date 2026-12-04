@@ -17,6 +17,8 @@ import tempfile
 import threading
 import time
 import unittest
+import contextlib
+import io
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -35,6 +37,7 @@ sys.path.insert(0, str(ROOT / "bin"))
 import bookings  # noqa: E402
 import crawl  # noqa: E402
 import crawlqueue  # noqa: E402
+import dates  # noqa: E402
 import feedback  # noqa: E402
 import fetch_page  # noqa: E402
 import gcal  # noqa: E402
@@ -378,11 +381,69 @@ class Verify(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("mote"), "mote is not installed")
+class Dates(unittest.TestCase):
+    """Each way of reading a calendar, against what such a site returns."""
+    REGION = {"nights": 2, "adults": 2, "children": 0}
+    KEYS = {"source": "https://millhouse.example.org/property/mill-house/", "booking_url": "https://millhouse.example.org/property/mill-house/"}
+
+    def site(self, pages):
+        asked = []
+
+        def request(url, data=None, headers=None, timeout=30, limit=2_000_000):
+            asked.append(url)
+            for part, body in pages.items():
+                if part in url:
+                    return 200, {}, (body if isinstance(body, str) else json.dumps(body)).encode()
+            raise urllib.error.HTTPError(url, 404, "not found", {}, None)
+        old = lib.request
+        lib.request = request
+        self.addCleanup(lambda: setattr(lib, "request", old))
+        return asked
+
+    def read(self):
+        return dates.read(self.KEYS, date(2026, 12, 11), self.REGION)
+
+    def test_a_quote_document(self):
+        asked = self.site({".quote.md": "Stay: 2026-12-11 to 2026-12-13\nAvailability: available\n- Nightly rates (2 nights): $1,366\n- Cleaning fee: $0\n"})
+        self.assertEqual((self.read()["dates"], self.read()["nights_total"]), ("open", 1366.0))
+        self.assertIn("mill-house.quote.md?stay=2026-12-11_2026-12-13&party=2-0-0", asked[0])
+        self.site({".quote.md": "Availability: not available (night not available (2026-12-11))\n"})
+        self.assertEqual({k: v for k, v in self.read().items() if k != "read_at"}, {"dates": "taken"})
+
+    def test_a_calendar_of_nights(self):
+        night = lambda free, price=300, least=2: {"price": price, "min_stay": least, "available": free}
+        self.site({"properties?slug=mill-house": [{"id": 7}], "properties/7/calendar": {"2026-12-11": night(1), "2026-12-12": night(1, 320), "2026-12-13": night(0)}})
+        self.assertEqual((self.read()["dates"], self.read()["nights_total"]), ("open", 620.0))  # the day of leaving is not a night
+        self.site({"properties?slug=mill-house": [{"id": 7}], "properties/7/calendar": {"2026-12-11": night(1), "2026-12-12": night(0)}})
+        self.assertEqual(self.read()["dates"], "taken")
+        self.site({"properties?slug=mill-house": [{"id": 7}], "properties/7/calendar": {"2026-12-11": night(1, least=3), "2026-12-12": night(1)}})
+        self.assertEqual(self.read()["dates"], "taken")  # free, and not for two nights
+        self.site({"properties?slug=mill-house": [{"id": 7}], "properties/7/calendar": {"2026-11-01": night(1)}})
+        self.assertEqual(self.read(), {})  # a calendar that does not reach the weekend says nothing
+
+    def test_a_booking_engine_that_fills_the_page(self):
+        made = lambda valid: 'self.__next_f.push([1,"53:{\\"unitAvailabilityOption\\":{\\"validRateTypeAvailabilities\\":[' + valid + ']}} secure.thinkreservations.com"])'
+        asked = self.site({"startDate=2026-12-11&endDate=2026-12-13": made('{\\"type\\":\\"VALID\\",\\"price\\":690,\\"fees\\":0,\\"taxes\\":55.2,\\"total\\":745.2}')})
+        self.assertEqual((self.read()["dates"], self.read()["nights_total"]), ("open", 690.0))
+        self.assertTrue(asked[-1].endswith("numberOfAdults=2&numberOfChildren=0"))
+        self.site({"startDate=": made("")})
+        self.assertEqual(self.read()["dates"], "taken")
+
+    def test_a_site_that_no_way_knows_is_not_read(self):
+        self.site({"startDate=": "<html>Call us to reserve.</html>"})
+        self.assertEqual(self.read(), {})
+        self.assertEqual(dates.line({}), "dates not read")
+
+
+@unittest.skipUnless(shutil.which("mote"), "mote is not installed")
 class Picks(unittest.TestCase):
     def setUp(self):
         fresh()
         self.a, self.b = verified("The Mill House"), verified("Orchard Cottage", booking_url="https://orchard.example.com/book")
-        self.sent = []
+        self.sent, self.calendars = [], {}
+        read = dates.read
+        dates.read = lambda keys, friday, region: self.calendars.get(keys["name"], {})  # no calendar is read from the network
+        self.addCleanup(lambda: setattr(dates, "read", read))
         old = picks.lib.post_json
         picks.lib.post_json = lambda url, body, headers=None: self.sent.append((url, body)) or {"data": {"status": "ok"}}
         self.addCleanup(lambda: setattr(picks.lib, "post_json", old))
@@ -409,6 +470,19 @@ class Picks(unittest.TestCase):
         self.assertIn(verified("Winter Lodge", open="11-01 to 03-31"), [slug for slug, *_ in picks.houses(friday=date(2026, 12, 11))])
         self.assertEqual(picks.choose([(summer, "Let by one family since 1979.")], date(2026, 12, 11)), 1)
         self.assertTrue(schema.problems({**lib.read(FOLDER / "properties" / f"{summer}.md")[0], "open": "summer"}, "", True)[0].startswith("`open`"))
+
+    def test_a_house_that_is_taken_that_weekend_is_not_offered_and_one_that_is_open_says_so(self):
+        self.calendars = {"The Mill House": {"dates": "taken", "read_at": "https://millhouse.example.org/calendar"},
+                          "Orchard Cottage": {"dates": "open", "nights_total": 480.0, "read_at": "https://orchard.example.com/calendar"}}
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            picks.candidates()
+        self.assertNotIn(self.a, out.getvalue())
+        self.assertIn("dates open, $480 for the nights before fees and taxes", out.getvalue())
+        self.assertEqual(picks.choose([(self.a, "Let by one family since 1979.")], date(2026, 12, 11)), 1)
+        self.assertEqual(picks.choose([(self.b, "Let by one family since 1979.")], date(2026, 12, 11)), 0)
+        shown = session.state("robin")["display"]["picks"][self.b]
+        self.assertEqual((shown["dates"], shown["nights_total"]), ("open", 480.0))
 
     def test_a_house_with_no_stated_price_can_be_picked_and_says_so(self):
         quiet = verified("No Price House", price_from="unknown")

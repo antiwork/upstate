@@ -168,6 +168,19 @@ class Schema(unittest.TestCase):
         self.assertIn("## Evidence", path.read_text())
         self.assertIsNone(schema.write(FOLDER, {**RECORD, "price_from": "about 200"})[0])
 
+    def test_a_price_in_another_money_is_not_written_as_dollars(self):
+        """The record holds dollars. A page that prices in euros, pounds or Canadian dollars states no dollar price,
+        so the record says unknown rather than calling €180 $180."""
+        page = PAGE.replace("From $240 a night", "From \u20ac180 a night")
+        lib.remember("https://millhouse.example.org/", page, ["https://millhouse.example.org/a.jpg", "https://millhouse.example.org/b.jpg"])
+        quote = "From \u20ac180 a night"
+        path, wrong = schema.write(FOLDER, {**RECORD, "price_from": 180, "evidence": {**RECORD["evidence"], "price": quote}})
+        self.assertIsNone(path)
+        self.assertTrue(any("another money" in w for w in wrong), wrong)
+        path, wrong = schema.write(FOLDER, {**RECORD, "price_from": None, "evidence": {k: v for k, v in RECORD["evidence"].items() if k != "price"}})
+        self.assertEqual(wrong, [])
+        self.assertEqual(lib.read(path)[0]["price_from"], "unknown")
+
     def test_a_refresh_keeps_what_the_verifier_found(self):
         slug = verified(price_from=200, last_checked="2026-01-01")
         path, _ = schema.write(FOLDER, RECORD)
@@ -449,10 +462,10 @@ class Dates(unittest.TestCase):
 
     def test_a_beds24_booking_page_linked_from_the_site(self):
         """A Beds24 page marks each day of the month, and the nights of the stay asked for."""
-        def board(days, prices):
+        def board(days, prices, money="$"):
             day = lambda cls, n: f'<td class="{cls}">{n}</td>'
             price = lambda amount: (f'<td class="bt br at_pricetd at_pricestay at_dateavailable">'
-                                    f'<span>$</span><span>{amount}</span><span>.00</span></td>')
+                                    f'<span class="bookingpagecurrency">{money}</span><span>{amount}</span><span>.00</span></td>')
             row = "".join(day(cls, n) for cls, n in days)
             return f"<html><body><table><tr>{row}</tr><tr>{''.join(price(p) for p in prices)}</tr></table></body></html>"
         free = [("dayfri dateavail datestay datecheckin", 8), ("daysat dateavail datestay", 9)]
@@ -463,6 +476,11 @@ class Dates(unittest.TestCase):
         found = self.read()
         self.assertEqual((found["dates"], found["nights_total"]), ("open", 2800.0))
         self.assertTrue(asked[-1].startswith("https://beds24.com/booking.php?"))
+        # A page that prices in another money says open or taken, and states no dollar amount.
+        self.site({"mill-house": f"<html>{link}</html>",
+                   "booking.php?propid=4103&checkin=2026-12-11&checkout=2026-12-13&guest=2": board(free, ["1,400", "1,400"], money="\u20ac")})
+        self.assertEqual(self.read().get("dates"), "open")
+        self.assertNotIn("nights_total", self.read())
         self.site({"mill-house": f"<html>{link}</html>",
                    "booking.php?propid=4103&checkin=2026-12-11&checkout=2026-12-13&guest=2": board(taken, ["1,400", ""])})
         self.assertEqual(self.read()["dates"], "taken")

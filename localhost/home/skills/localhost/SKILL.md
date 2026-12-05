@@ -57,7 +57,7 @@ JSON
 ```
 
    - `evidence` is quoted word for word from a page I read with `fetch_page.py`, each quote the shortest part that proves the fact, 200 characters at most. The script looks for every quote in the pages it kept. When it cannot find one I find the sentence or drop the claim; I do not turn the quote into a paraphrase. `kitchen` and `booking` are always needed, `price` when there is a price, and `min_nights` and `sleeps` are welcome.
-   - `price_from` is the lowest nightly price the site states, as a number of dollars. A weekly price only is that price divided by seven, and I say so in the description. A site that states no price, which is most of them because the rates are inside a booking widget, gets `"price_from": null` and no `price` quote. I never estimate one from a similar house.
+   - `price_from` is the lowest nightly price the site states, as a number of dollars. A weekly price only is that price divided by seven, and I say so in the description. A site that states no price, which is most of them because the rates are inside a booking widget, gets `"price_from": null` and no `price` quote. I never estimate one from a similar house. A price in another money (€180, £150, CA$240) is not a dollar price: the record gets `"price_from": null` and no price quote, and the script refuses the quote if I try.
    - `min_nights` is the shortest stay the site states for a weekend outside holidays. Not stated: 2 when the site takes weekend bookings, and I say in the description that it was not stated.
    - `kitchen` is true only when the page names a kitchen. A photo of one is not a sentence.
    - `photos` are three to six pictures of the house, copied from the list under `## Pictures`, not logos or maps.

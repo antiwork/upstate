@@ -80,7 +80,8 @@ def beds24(house, first, last, adults, children):
         return None
     address = "https://beds24.com/booking.php?" + urllib.parse.urlencode(
         {"propid": found.group(1), "checkin": first, "checkout": last, "guest": adults})
-    cells = re.findall(r"<td([^>]*)>(.*?)</td>", page(address), re.S)
+    text = page(address)
+    cells = re.findall(r"<td([^>]*)>(.*?)</td>", text, re.S)
     day = r"class=\"[^\"]*\bday(?:mon|tue|wed|thu|fri|sat|sun)\b[^\"]*\""
     nights = [re.search(r'class="([^"]*)"', attrs).group(1) for attrs, _ in cells
               if re.match(day, attrs.strip()) and "datestay" in attrs and "datecheckout" not in attrs]
@@ -92,7 +93,8 @@ def beds24(house, first, last, adults, children):
         if "at_pricestay" in attrs:
             number = re.sub(r"[^\d.]", "", re.sub(r"<[^>]+>", " ", body))
             prices.append(float(number) if number else 0.0)
-    stated = free and len(prices) == len(nights) and all(prices)
+    money = re.search(r'class="[^"]*bookingpagecurrency[^"]*">\s*([^<]+?)\s*<', text)
+    stated = free and len(prices) == len(nights) and all(prices) and (money is None or money.group(1) == "$")
     return {"dates": OPEN if free else TAKEN, "read_at": address, **({"nights_total": sum(prices)} if stated else {})}
 
 

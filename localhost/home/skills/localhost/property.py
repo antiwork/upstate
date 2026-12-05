@@ -22,6 +22,8 @@ EXTRACTED = {"name": str, "town": str, "sleeps": int, "kitchen": bool, "min_nigh
              "source": str, "last_checked": str}
 UNKNOWN = "unknown"  # a price the site does not state. Most sites keep their rates inside a booking widget
 PROOF = 200  # the most characters of one quote: the shortest part of the page that proves the fact
+# Money that is not dollars. The record holds dollars, so a page that prices in another money states no dollar price.
+FOREIGN = re.compile(r"[£€¥₹]|\b(?:CAD|AUD|NZD|EUR|GBP|CHF|SEK|NOK|DKK)\b|(?i:\b(?:CA|AU|NZ|HK|SG)\$)")
 VERIFIED = {"drive_minutes": int, "trust_score": int, "airbnb_checked": str}
 OPTIONAL = ("open", "also_on_airbnb")  # the season the site states, and what the Airbnb check found
 ORDER = ["name", "town", "drive_minutes", "sleeps", "kitchen", "min_nights", "price_from", "open", "booking_url", "manager", "source",
@@ -108,6 +110,9 @@ def unproven(record, keys, photos):
             wrong.append(f"`evidence.{name}` is not in a page you read: {quote[:80]!r}. Quote the page word for word, or drop the claim")
         elif name == "price" and not re.search(r"\d", quote):
             wrong.append("`evidence.price` has no number in it")
+        elif name == "price" and FOREIGN.search(quote):
+            wrong.append(f"`evidence.price` prices in another money, so the record states no dollar price: {quote[:80]!r}. "
+                         f"Write `\"price_from\": null` and no price quote")
         else:
             kept[str(name)[:24]] = " ".join(quote.split())
     shown = {image for page in pages for image in page.get("images", [])}

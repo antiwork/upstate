@@ -429,6 +429,28 @@ class Dates(unittest.TestCase):
         self.site({"startDate=": made("")})
         self.assertEqual(self.read()["dates"], "taken")
 
+    def test_a_beds24_booking_page_linked_from_the_site(self):
+        """A Beds24 page marks each day of the month, and the nights of the stay asked for."""
+        def board(days, prices):
+            day = lambda cls, n: f'<td class="{cls}">{n}</td>'
+            price = lambda amount: (f'<td class="bt br at_pricetd at_pricestay at_dateavailable">'
+                                    f'<span>$</span><span>{amount}</span><span>.00</span></td>')
+            row = "".join(day(cls, n) for cls, n in days)
+            return f"<html><body><table><tr>{row}</tr><tr>{''.join(price(p) for p in prices)}</tr></table></body></html>"
+        free = [("dayfri dateavail datestay datecheckin", 8), ("daysat dateavail datestay", 9)]
+        taken = [("dayfri dateavail datestay datecheckin", 8), ("daysat datenotavail datestay", 9)]
+        link = '<a href="https://beds24.com/booking.php?propid=4103&amp;roomid=1">Book</a>'
+        asked = self.site({"mill-house": f"<html>{link}</html>",
+                           "booking.php?propid=4103&checkin=2026-12-11&checkout=2026-12-13&guest=2": board(free, ["1,400", "1,400"])})
+        found = self.read()
+        self.assertEqual((found["dates"], found["nights_total"]), ("open", 2800.0))
+        self.assertTrue(asked[-1].startswith("https://beds24.com/booking.php?"))
+        self.site({"mill-house": f"<html>{link}</html>",
+                   "booking.php?propid=4103&checkin=2026-12-11&checkout=2026-12-13&guest=2": board(taken, ["1,400", ""])})
+        self.assertEqual(self.read()["dates"], "taken")
+        self.site({"mill-house": "<html>Call us to reserve.</html>"})
+        self.assertEqual(self.read(), {})  # a site that names no Beds24 page says nothing
+
     def test_a_site_that_no_way_knows_is_not_read(self):
         self.site({"startDate=": "<html>Call us to reserve.</html>"})
         self.assertEqual(self.read(), {})

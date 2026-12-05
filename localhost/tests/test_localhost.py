@@ -276,6 +276,9 @@ class Network(unittest.TestCase):
         self.assertEqual(fetch_page.picture({"src": "data:image/gif;base64,R0lGOD"}), "")
         self.assertEqual(fetch_page.picture({"src": "/plain.jpg"}), "/plain.jpg")
         self.assertEqual(fetch_page.picture({"src": "/a.jpg", "srcset": "/a.jpg 480w,/b.jpg 1600w"}), "/b.jpg")
+        wix = ("https://static.wixstatic.com/media/c6c409_0d3f~mv2.jpg/v1/fill/w_98,h_74,al_c,q_80,blur_2,x.jpg 1x, "
+               "https://static.wixstatic.com/media/c6c409_0d3f~mv2.jpg/v1/fill/w_196,h_148,al_c,q_80,blur_2,x.jpg 2x")
+        self.assertEqual(fetch_page.picture({"src": "/blur.jpg", "srcset": wix}),            "https://static.wixstatic.com/media/c6c409_0d3f~mv2.jpg")
 
 
 

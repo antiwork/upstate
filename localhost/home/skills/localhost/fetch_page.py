@@ -28,13 +28,13 @@ def picture(a):
 
     A gallery lazy-loads, so the picture it shows is in `data-src` and a 2 KB blur stands in `src`; and a site that
     resizes its own pictures serves the small copy in `src` with wide ones in `srcset`. Either way it is one house."""
-    wide, scale = 0.0, 0.0
+    width, scale = 0.0, 0.0
     best = ""
     for attr in ("srcset", "data-srcset"):
-        for url, number, unit in re.findall(r"([^\s,]+)\s+(\d+(?:\.\d+)?)([wx])(?=,|\s*$)", a.get(attr) or ""):
-            if unit == "w" and float(number) > wide:
-                wide, best = float(number), url
-            elif unit == "x" and not wide and float(number) > scale:
+        for url, number, unit in re.findall(r"([^,\s]\S*)\s+(\d+(?:\.\d+)?)([wx])(?=\s*(?:,|$))", a.get(attr) or ""):
+            if unit == "w" and float(number) > width:
+                width, best = float(number), url
+            elif unit == "x" and not width and float(number) > scale:
                 scale, best = float(number), url
     src = best or a.get("src") or a.get("data-src") or ""
     if src.startswith("data:"):

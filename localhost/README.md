@@ -134,6 +134,12 @@ Before the first build:
 
 The app then writes its Expo push token into the state, and the next picks are pushed to it. The icon, the splash screen and the notification icon are in `app/assets/`.
 
+**Android, from this Mac, without EAS.** `sh app/scripts/build-android.sh` runs `expo prebuild`, writes the upload
+key into the generated release signing config, and builds `android/app/build/outputs/bundle/release/app-release.aab`
+signed with it. The key and its passwords are in `~/.hermes/secrets/upstate-upload.env`, and the site the app
+talks to is `https://iocaihost.com` unless `EXPO_PUBLIC_API_URL` says otherwise. Play signs the released app
+itself, so this key is the upload key only, and the first bundle that reaches Play enrolls it.
+
 **Tests:** `python3 -m unittest discover tests`, and `npm run typecheck` in `app/`. `.github/workflows/localhost.yml`, at the root of the repository, runs both on every push to `main` that touches this folder, builds the app for the web, iOS and Android, and runs `deploy/setup.sh` end to end on Ubuntu 24.04.
 
 ## For other agents

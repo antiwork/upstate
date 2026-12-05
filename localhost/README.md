@@ -130,7 +130,7 @@ Before the first build:
 
 - **The one setting of the app.** `EXPO_PUBLIC_API_URL`, the address of the site, which the setup prints, goes in as an EAS environment variable for the `preview` and `production` environments. It is compiled into the app, and holds no key: people sign in in the app with the account that their invite made at the site, or join the waitlist there.
 - **Android push** needs a Firebase project: its `google-services.json` in `app/`, named by `android.googleServicesFile` in `app.json`, and its service account key uploaded to EAS. iOS push needs nothing more: EAS makes the key.
-- **The identifiers.** `com.iocaihost.localhost` in `app.json` is a guess. Change it before the first store build; it cannot change after.
+- **The identifiers.** `app.json` uses `com.gumroad.upstate` (Sahil, 2026-12-04: ship under Upstate). It cannot change after the first store build.
 
 The app then writes its Expo push token into the state, and the next picks are pushed to it. The icon, the splash screen and the notification icon are in `app/assets/`.
 

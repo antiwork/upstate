@@ -263,6 +263,21 @@ class Network(unittest.TestCase):
         self.assertEqual(links, [(base + "/book", "Reserve")])
         self.assertEqual(images, [base + "/a.jpg"])
 
+    def test_a_picture_is_read_at_its_largest_and_not_as_its_blur(self):
+        """A gallery lazy-loads: a 2 KB blur stands in `src` while the picture is in `data-src`, and a site that
+        resizes its own pictures puts the wide ones in `srcset`. Either way the record gets the house, not the stand-in."""
+        blur = "https://static.wixstatic.com/media/c6c409_0d3f~mv2.jpg/v1/fill/w_98,h_74,al_c,q_80,blur_2,x.jpg"
+        wide = "https://static.wixstatic.com/media/c6c409_0d3f~mv2.jpg"
+        self.assertEqual(fetch_page.picture({"src": blur}), wide)  # the resize and the blur are undone
+        self.assertEqual(fetch_page.picture({"src": blur, "data-src": wide}), wide)
+        self.assertEqual(fetch_page.picture({"src": "/small.jpg", "srcset": "/small.jpg 480w, /large.jpg 1600w, /mid.jpg 800w"}), "/large.jpg")
+        self.assertEqual(fetch_page.picture({"src": "/one.jpg", "srcset": "/one.jpg 1x, /two.jpg 3x, /three.jpg 2x"}), "/two.jpg")
+        self.assertEqual(fetch_page.picture({"src": "data:image/gif;base64,R0lGOD", "data-src": "/real.jpg"}), "/real.jpg")
+        self.assertEqual(fetch_page.picture({"src": "data:image/gif;base64,R0lGOD"}), "")
+        self.assertEqual(fetch_page.picture({"src": "/plain.jpg"}), "/plain.jpg")
+        self.assertEqual(fetch_page.picture({"src": "/a.jpg", "srcset": "/a.jpg 480w,/b.jpg 1600w"}), "/b.jpg")
+
+
 
 class Crawl(unittest.TestCase):
     def setUp(self):

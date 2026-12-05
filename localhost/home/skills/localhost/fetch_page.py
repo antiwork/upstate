@@ -20,6 +20,27 @@ BLOCK = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "pre"
          "header", "footer", "blockquote", "dt", "dd", "hr", "title"}
 TEXT, LINKS, IMAGES = 6000, 40, 20
 LITTLE = 500  # under this many characters a page was probably drawn by javascript, and there is nothing to read
+WIX = re.compile(r"^(https?://static\.wixstatic\.com/media/[^/?#]+)/.*$")  # a Wix picture, resized and blurred
+
+
+def picture(a):
+    """The address of one <img> at its largest: the widest of srcset, else src or data-src, and a Wix resize undone.
+
+    A gallery lazy-loads, so the picture it shows is in `data-src` and a 2 KB blur stands in `src`; and a site that
+    resizes its own pictures serves the small copy in `src` with wide ones in `srcset`. Either way it is one house."""
+    wide, scale = 0.0, 0.0
+    best = ""
+    for attr in ("srcset", "data-srcset"):
+        for url, number, unit in re.findall(r"([^\s,]+)\s+(\d+(?:\.\d+)?)([wx])(?=,|\s*$)", a.get(attr) or ""):
+            if unit == "w" and float(number) > wide:
+                wide, best = float(number), url
+            elif unit == "x" and not wide and float(number) > scale:
+                scale, best = float(number), url
+    src = best or a.get("src") or a.get("data-src") or ""
+    if src.startswith("data:"):
+        src = a.get("data-src") or ""
+    return WIX.sub(r"\1", src)
+
 
 
 class Page(HTMLParser):
@@ -36,8 +57,8 @@ class Page(HTMLParser):
             self.link = urllib.parse.urljoin(self.base, a["href"]).split("#")[0]
             self.links.setdefault(self.link, "")
         if tag == "img":
-            src = a.get("src") or a.get("data-src") or (a.get("srcset") or "").split(" ")[0]
-            if src and not src.startswith("data:"):
+            src = picture(a)
+            if src:
                 self.images.append(urllib.parse.urljoin(self.base, src))
         if tag == "meta" and a.get("property") == "og:image" and a.get("content"):
             self.images.insert(0, urllib.parse.urljoin(self.base, a["content"]))

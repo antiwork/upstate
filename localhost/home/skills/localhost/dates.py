@@ -10,6 +10,7 @@ them knows is `not read`: that is no reason to drop a house, and its card says t
   quote    a quote document beside the page of the house: <page>.quote.md?stay=<in>_<out>&party=<adults>-<children>-0
   nights   a calendar of nights from the site's own API: /wp-json/wp/v2/properties?slug=<slug>, then .../<id>/calendar
   rates    a booking engine that fills the page of the house with the rates of a stay: <page>?startDate=<in>&endDate=<out>
+  beds24   a Beds24 booking page linked from the site of the house: booking.php?propid=<id>&checkin=<in>&checkout=<out>
 
 Nothing is booked, held or sent: every request is a GET. `nights_total` is the rates of the nights alone, before
 cleaning, fees and taxes, when the calendar states them."""
@@ -72,7 +73,30 @@ def rates(house, first, last, adults, children):
     return {"dates": OPEN, "read_at": address, **({"nights_total": float(price.group(1))} if price else {})}
 
 
-WAYS = (quote, nights, rates)
+def beds24(house, first, last, adults, children):
+    """A Beds24 booking page linked from the house's own site: its calendar of nights marks each night of the stay."""
+    found = re.search(r"https?://(?:www\.)?beds24\.com/booking\.php\?[^\"'\s]*?\bpropid=(\d+)", page(house))
+    if not found:
+        return None
+    address = "https://beds24.com/booking.php?" + urllib.parse.urlencode(
+        {"propid": found.group(1), "checkin": first, "checkout": last, "guest": adults})
+    cells = re.findall(r"<td([^>]*)>(.*?)</td>", page(address), re.S)
+    day = r"class=\"[^\"]*\bday(?:mon|tue|wed|thu|fri|sat|sun)\b[^\"]*\""
+    nights = [re.search(r'class="([^"]*)"', attrs).group(1) for attrs, _ in cells
+              if re.match(day, attrs.strip()) and "datestay" in attrs and "datecheckout" not in attrs]
+    if len(nights) != (last - first).days:
+        return None  # the page did not answer for these nights: it never took the dates
+    free = all("dateavail" in cls for cls in nights)
+    prices = []
+    for attrs, body in cells:
+        if "at_pricestay" in attrs:
+            number = re.sub(r"[^\d.]", "", re.sub(r"<[^>]+>", " ", body))
+            prices.append(float(number) if number else 0.0)
+    stated = free and len(prices) == len(nights) and all(prices)
+    return {"dates": OPEN if free else TAKEN, "read_at": address, **({"nights_total": sum(prices)} if stated else {})}
+
+
+WAYS = (quote, nights, rates, beds24)
 
 
 def read(keys, friday, region):

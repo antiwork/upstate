@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Localhost",
+    "name": "Upstate",
     "slug": "localhost",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -8,7 +8,7 @@
     "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.iocaihost.localhost"
+      "bundleIdentifier": "com.gumroad.upstate"
     },
     "android": {
       "adaptiveIcon": {
@@ -18,7 +18,7 @@
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.iocaihost.localhost"
+      "package": "com.gumroad.upstate"
     },
     "web": {
       "favicon": "./assets/favicon.png",

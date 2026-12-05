@@ -275,6 +275,7 @@ class Network(unittest.TestCase):
         self.assertEqual(fetch_page.picture({"src": "data:image/gif;base64,R0lGOD", "data-src": "/real.jpg"}), "/real.jpg")
         self.assertEqual(fetch_page.picture({"src": "data:image/gif;base64,R0lGOD"}), "")
         self.assertEqual(fetch_page.picture({"src": "/plain.jpg"}), "/plain.jpg")
+        self.assertEqual(fetch_page.picture({"src": "/a.jpg", "srcset": "/a.jpg 480w,/b.jpg 1600w"}), "/b.jpg")
 
 
 

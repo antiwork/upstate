@@ -31,7 +31,7 @@ def picture(a):
     wide, scale = 0.0, 0.0
     best = ""
     for attr in ("srcset", "data-srcset"):
-        for url, number, unit in re.findall(r"(\S+)\s+(\d+(?:\.\d+)?)([wx])(?=,|\s*$)", a.get(attr) or ""):
+        for url, number, unit in re.findall(r"([^\s,]+)\s+(\d+(?:\.\d+)?)([wx])(?=,|\s*$)", a.get(attr) or ""):
             if unit == "w" and float(number) > wide:
                 wide, best = float(number), url
             elif unit == "x" and not wide and float(number) > scale:

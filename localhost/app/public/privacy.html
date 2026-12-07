@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy - Localhost and Upstate</title>
+<style>
+body { font: 17px/1.5 -apple-system, system-ui, sans-serif; max-width: 40em; margin: 2em auto; padding: 0 1em; color: #222; background: #FEF1D8; }
+h1 { font-size: 1.6em; } h2 { font-size: 1.1em; margin-top: 1.6em; }
+</style>
+</head>
+<body>
+<h1>Privacy</h1>
+<p>This covers the site iocaihost.com (Localhost) and the phone app Upstate, which is the same service. Gumroad, Inc. runs both. Last changed 7 December 2026.</p>
+
+<h2>What we keep</h2>
+<ul>
+<li>Your email address and a hash of your password (scrypt). We never keep the password itself.</li>
+<li>Your passkeys' public keys, if you add one.</li>
+<li>Your sessions, as a hash of the session token. A session ends after 90 days without use.</li>
+<li>What you tell the service so it can pick houses for you: your home base, your budget, the houses you save, and your answers to picks.</li>
+<li>If you connect Google Calendar: the weekends you are away. We read when your events are, not what they are, and we keep only those weekends.</li>
+<li>Your phone's push token, so the app can tell you when new picks are ready.</li>
+<li>If you join the waitlist: your email address.</li>
+<li>Agent tokens that you make on your Account page, as a hash.</li>
+</ul>
+
+<h2>What we do not do</h2>
+<ul>
+<li>No ads, no analytics, no tracking across apps or sites.</li>
+<li>We do not sell or share your data. No one else sees your picks or your account.</li>
+<li>We take no payments. You book each house on the host's own site, under the host's own terms.</li>
+</ul>
+
+<h2>Who else handles it</h2>
+<ul>
+<li>Our server runs on Amazon Web Services. The agents that choose houses use Claude through Amazon Bedrock, and see your taste and your home base, not your email or your password.</li>
+<li>Push notifications go through Expo and through Apple or Google.</li>
+<li>Calendar access goes through Google, and only if you connect it. You can disconnect it on your Account page, and the token goes back to Google.</li>
+</ul>
+
+<h2>Deleting your data</h2>
+<p>Account → Delete account removes your account, its passkeys, its sessions and what it stored, at once. To leave the waitlist, or for any question, write to <a href="mailto:support@gumroad.com">support@gumroad.com</a>.</p>
+</body>
+</html>

@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { passkeyProblem } from '../lib/passkey';
 import { radius, rounded, type, useTheme, useWide } from '../lib/theme';
+import { NAME } from '../lib/name';
 
 /** One narrow column in the middle, clear of the keyboard, under the mark. */
 export function Shell({ children }: { children: ReactNode }) {
@@ -23,7 +24,7 @@ export function Shell({ children }: { children: ReactNode }) {
 }
 
 export function Mark() {
-  return <Image source={require('../../assets/mark.png')} style={styles.mark} accessibilityLabel="Localhost" />;
+  return <Image source={require('../../assets/mark.png')} style={styles.mark} accessibilityLabel={NAME} />;
 }
 
 // What each field is, for the keyboard and for the passwords the phone keeps.

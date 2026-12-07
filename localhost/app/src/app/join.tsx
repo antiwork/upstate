@@ -7,6 +7,7 @@ import { Field, form, Said, Shell, useWork } from '../components/Form';
 import { useAccount, type Account } from '../lib/account';
 import { passkeysWork } from '../lib/passkey';
 import { type, useTheme } from '../lib/theme';
+import { NAME } from '../lib/name';
 
 /** Make an account with an invite, which comes as a link, /join?invite=<token>; then a passkey is offered. */
 export default function Join() {
@@ -24,7 +25,7 @@ export default function Join() {
       <Shell>
         <View style={form.head}>
           <Text accessibilityRole="header" style={[type.largeTitle, { color: theme.label }]}>
-            Localhost is by invite
+            {NAME} is by invite
           </Text>
           <Text style={[type.body, { color: theme.secondary }]}>An invite comes as a link. Join the waitlist for one.</Text>
         </View>

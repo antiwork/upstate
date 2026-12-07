@@ -7,6 +7,7 @@ import { Button } from '../components/Button';
 import { Field, form, Mark, Said, useWork } from '../components/Form';
 import { call } from '../lib/api';
 import { rounded, shadow, type, useTheme, useWide } from '../lib/theme';
+import { NAME } from '../lib/name';
 
 /**
  * What someone signed out sees first: what Localhost is, the waitlist, and on the web a real screen of the app, light or
@@ -40,7 +41,7 @@ export default function Welcome() {
           <Mark />
           <View style={form.head}>
             <Text accessibilityRole="header" style={[type.largeTitle, { color: theme.label }]}>
-              Localhost
+              {NAME}
             </Text>
             <Text style={[type.body, { color: theme.secondary }]}>
               Up to three well-run houses a month that are not on Airbnb, for a weekend within driving distance of home.
@@ -63,7 +64,7 @@ export default function Welcome() {
           <View style={[styles.shot, wide && styles.shotAcross, rounded(28), shadow.card, { borderColor: theme.edge }]}>
             <Image
               source={dark ? require('../../assets/picks-dark.png') : require('../../assets/picks.png')}
-              accessibilityLabel="The Picks screen of Localhost"
+              accessibilityLabel={`The Picks screen of ${NAME}`}
               style={styles.image}
             />
           </View>

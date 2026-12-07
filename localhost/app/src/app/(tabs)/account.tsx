@@ -11,6 +11,7 @@ import { passkeyProblem, passkeysWork } from '../../lib/passkey';
 import { thisPhonesToken } from '../../lib/push';
 import { useStore } from '../../lib/store';
 import { radius, rounded, shadow, type, useTheme } from '../../lib/theme';
+import { NAME } from '../../lib/name';
 
 const code = Platform.select({ ios: 'Menlo', android: 'monospace', default: 'ui-monospace, SFMono-Regular, Menlo, monospace' });
 const canCopy = Platform.OS === 'web' && typeof navigator !== 'undefined' && Boolean(navigator.clipboard);
@@ -86,7 +87,7 @@ export default function AccountScreen() {
       </Section>
       <Section title="Calendar">
         <Text style={[type.subhead, { color: theme.secondary }]}>
-          Connect your Google Calendar and picks are for a weekend you are home. Localhost reads when your events are, not what they are, and keeps only
+          Connect your Google Calendar and picks are for a weekend you are home. {NAME} reads when your events are, not what they are, and keeps only
           the weekends you are away.
         </Text>
         {account.calendar ? (

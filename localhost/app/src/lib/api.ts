@@ -2,6 +2,7 @@
 // own in the keychain, and sends it as a bearer token.
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
+import { NAME } from './name';
 
 const API = (process.env.EXPO_PUBLIC_API_URL ?? '').replace(/\/$/, '');
 export const inBrowser = Platform.OS === 'web';
@@ -44,7 +45,7 @@ export async function call<T>(method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path:
     answer = await fetch(API + path, { method, headers, body: body && JSON.stringify(body), signal });
   } catch (e) {
     if (signal?.aborted) throw e;
-    throw new Refused(0, 'Could not reach Localhost.');
+    throw new Refused(0, `Could not reach ${NAME}.`);
   }
   const data = await answer.json().catch(() => ({}));
   if (!answer.ok) throw new Refused(answer.status, typeof data?.error === 'string' ? data.error : `The server answered ${answer.status}.`);

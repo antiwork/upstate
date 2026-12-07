@@ -4,6 +4,7 @@ import { AppState } from 'react-native';
 import { useAccount } from './account';
 import { Refused } from './api';
 import { readState, writeClient, type Pick, type Response, type State } from './state';
+import { NAME } from './name';
 
 type Store = {
   state: State;
@@ -74,7 +75,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           if (stop) return;
           if (signal.aborted) continue;
           setLoaded(true);
-          failed(e, 'Could not reach Localhost.');
+          failed(e, `Could not reach ${NAME}.`);
           await new Promise((r) => setTimeout(r, 5000));
         }
       }

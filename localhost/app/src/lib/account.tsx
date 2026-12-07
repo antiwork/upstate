@@ -3,6 +3,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
 
 import { call, inBrowser, keepToken, loadToken, Refused } from './api';
 import { newPasskey, signWithPasskey, type MakeOptions, type UseOptions } from './passkey';
+import { NAME } from './name';
 
 export type Passkey = { id: string; created: number; used: number | null }; // times in seconds
 export type Token = { id: string; created: number; used: number | null }; // an agent token, for MCP: only the server has it
@@ -61,7 +62,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
             setProblem('');
             return setAccount(null);
           }
-          setProblem(e instanceof Error ? e.message : 'Could not reach Localhost.');
+          setProblem(e instanceof Error ? e.message : `Could not reach ${NAME}.`);
           await new Promise((r) => setTimeout(r, 5000));
         }
       }

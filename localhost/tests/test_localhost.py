@@ -293,6 +293,14 @@ class Network(unittest.TestCase):
                "https://static.wixstatic.com/media/c6c409_0d3f~mv2.jpg/v1/fill/w_196,h_148,al_c,q_80,blur_2,x.jpg 2x")
         self.assertEqual(fetch_page.picture({"src": "/blur.jpg", "srcset": wix}),            "https://static.wixstatic.com/media/c6c409_0d3f~mv2.jpg")
 
+    def test_a_card_shows_a_wix_picture_whole_even_from_a_record_read_before_the_fix(self):
+        """A record read before the resize was undone still lists the 98-pixel thumbnail: the card undoes it."""
+        blur = "https://static.wixstatic.com/media/c6c409_0d3f~mv2.jpg/v1/fill/w_98,h_74,al_c,q_80,blur_2,x.jpg"
+        keys = {k: 1 for k in ("name", "town", "drive_minutes", "sleeps", "min_nights", "manager", "booking_url", "price_from")}
+        body = f"## Description\nA cabin.\n\n## Photos\n- {blur}\n- https://example.com/b.jpg\n\n## Why it fits\nIt does.\n"
+        card = picks.card("c", {"folder": Path("r"), "nights": 2}, keys, body, "why", date(2026, 12, 11))
+        self.assertEqual(card["photos"], ["https://static.wixstatic.com/media/c6c409_0d3f~mv2.jpg", "https://example.com/b.jpg"])
+
 
 
 class Crawl(unittest.TestCase):

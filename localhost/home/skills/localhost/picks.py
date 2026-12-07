@@ -18,6 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 import dates
+import fetch_page
 import lib
 import property as schema
 import session
@@ -89,7 +90,7 @@ def card(slug, region, keys, body, why, friday, found=None):
     return {**{k: v for k, v in (found or {}).items() if k in ("dates", "nights_total")},
             "name": keys["name"], "town": keys["town"], "region": region["folder"].name, "drive_minutes": keys["drive_minutes"],
             "sleeps": keys["sleeps"], "min_nights": keys["min_nights"], "manager": keys["manager"],
-            "booking_url": keys["booking_url"], **({"also_on_airbnb": True} if keys.get("also_on_airbnb") else {}), "photos": lib.items(body, "Photos")[:PHOTOS], "why": why,
+            "booking_url": keys["booking_url"], **({"also_on_airbnb": True} if keys.get("also_on_airbnb") else {}), "photos": [fetch_page.WIX.sub(r"\1", p) for p in lib.items(body, "Photos")][:PHOTOS], "why": why,
             # A price that is not stated is left out: the app then says so. A null would be dropped by the merge anyway.
             **({} if keys["price_from"] == schema.UNKNOWN else {"price_from": keys["price_from"]}),
             "description": lib.section(body, "Description")[:TEXT], "month": friday.strftime("%Y-%m"),

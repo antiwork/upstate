@@ -63,17 +63,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (!who) return;
     let stop = false;
     let control = new AbortController();
+    let misses = 0; // asks in a row that failed: one failure is not yet news
     const loop = async () => {
       while (!stop) {
         const { signal } = control; // this request's own: a wake from sleep aborts it and makes the next one
         try {
           const next = await readState(at.current, at.current === undefined ? 0 : 25, signal);
           if (stop) return;
+          misses = 0;
           take(next);
           if (at.current === undefined) await new Promise((r) => setTimeout(r, 15000)); // nothing there yet: ask again later
         } catch (e) {
           if (stop) return;
           if (signal.aborted) continue;
+          // A phone that slept drops the connection it held, so the first ask after a wake fails while the server is fine:
+          // ask again at once and say nothing. Saying it needs the same failure three times in a row.
+          misses += 1;
+          if (misses < 3) {
+            await new Promise((r) => setTimeout(r, 1000));
+            continue;
+          }
           setLoaded(true);
           failed(e, `Could not reach ${NAME}.`);
           await new Promise((r) => setTimeout(r, 5000));

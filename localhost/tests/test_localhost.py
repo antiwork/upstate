@@ -44,6 +44,7 @@ import gcal  # noqa: E402
 import golden  # noqa: E402
 import lib  # noqa: E402
 import picks  # noqa: E402
+import propose  # noqa: E402
 import property as schema  # noqa: E402
 import session  # noqa: E402
 import sources  # noqa: E402
@@ -68,7 +69,7 @@ LISTING = {"name": "The Mill House", "website": "https://www.millhouse.example.o
 
 def fresh():
     """An empty home with one region in it. Nothing in the scripts names this region or this user."""
-    for name in ("regions", "picks", "stays", "sessions", "logs", "requests"):
+    for name in ("regions", "picks", "stays", "sessions", "logs", "requests", "proposals"):
         shutil.rmtree(HOME / name, ignore_errors=True)
     FOLDER.mkdir(parents=True)
     lib.write(FOLDER / "region.md", {"name": "Test Valley", "user": "robin", "home_base": "Testopolis", "home_lat": 40.68,
@@ -112,6 +113,13 @@ class Schema(unittest.TestCase):
             wrong = schema.problems({k: v for k, v in keys.items() if k != name}, body, verified=True)
             self.assertTrue(any(f"`{name}` is missing" in w for w in wrong), name)
         self.assertTrue(schema.problems(keys, "## Description\nshort\n", verified=True))
+
+    def test_a_place_on_the_map_goes_in_twos_and_inside_the_world(self):
+        keys, body = lib.read(HAND)
+        self.assertEqual(schema.problems({**keys, "lat": 41.9, "lng": -74.2}, body, True), [])
+        self.assertTrue(any("go together" in w for w in schema.problems({**keys, "lat": 41.9}, body, True)))
+        self.assertTrue(any("not a place on the map" in w for w in schema.problems({**keys, "lat": 91, "lng": -74.2}, body, True)))
+        self.assertTrue(any("go together" in w for w in schema.problems({**keys, "lat": "41.9", "lng": -74.2}, body, True)))
 
     def test_dealbreakers_and_platforms_fail(self):
         keys, body = lib.read(HAND)
@@ -213,6 +221,28 @@ class Queue(unittest.TestCase):
         self.assertEqual(crawlqueue.offer(FOLDER, 5), [("https://stuck.example.com", "search: q")])
         self.assertEqual(crawlqueue.offer(FOLDER, 5), [])
         self.assertEqual(crawlqueue.load(FOLDER)["https://stuck.example.com"], ["-", "dropped: not resolved after 2 tries (search: q)"])
+
+    def test_an_address_a_person_adds_is_kept_and_then_read(self):
+        self.assertEqual(propose.add("robin", "https://www.airbnb.com/rooms/5"), ("refused", "That address is on airbnb.com, which is a platform or a directory. Send the house's own site."))
+        self.assertEqual(propose.add("robin", "millhouse")[0], "refused")
+        self.assertEqual(propose.add("nobody", "https://millhouse.example.org")[0], "refused")  # no region, nowhere to look
+        self.assertEqual(propose.add("robin", "http://www.millhouse.example.org/#top"), ("added", "https://millhouse.example.org"))
+        self.assertEqual(propose.add("robin", "https://millhouse.example.org/")[:2], ("known", "https://millhouse.example.org waits for the next crawl already."))
+        self.assertEqual([keys["url"] for _, keys in propose.waiting("robin")], ["https://millhouse.example.org"])
+        self.assertEqual(propose.take(), 1)
+        self.assertEqual(propose.waiting(), [])
+        self.assertEqual(crawlqueue.pending(FOLDER), [("https://millhouse.example.org", "from the app")])
+        self.assertEqual(propose.add("robin", "https://millhouse.example.org")[:2], ("known", "https://millhouse.example.org is in the crawl already."))
+
+    def test_two_addresses_of_one_host_are_both_kept(self):
+        self.assertEqual(propose.add("robin", "https://inn.example.com/rooms")[0], "added")
+        self.assertEqual(propose.add("robin", "https://inn.example.com/about")[0], "added")
+        both = [keys["url"] for _, keys in propose.waiting("robin")]
+        self.assertEqual([u for u in both if u.startswith("https://inn.example.com")], ["https://inn.example.com/about", "https://inn.example.com/rooms"])
+        self.assertIn("2 addresses a person added in the app", self.batch())
+
+    def batch(self):
+        return subprocess.run([sys.executable, str(ROOT / "home/skills/localhost/crawlqueue.py"), "batch", "5"], capture_output=True, text=True).stdout
 
     def test_the_batch_command_says_nothing_when_nothing_is_left(self):
         run = lambda: subprocess.run([sys.executable, str(ROOT / "home/skills/localhost/crawlqueue.py"), "batch", "5"], capture_output=True, text=True).stdout
@@ -357,6 +387,12 @@ class Verify(unittest.TestCase):
         self.assertEqual((keys["trust_score"], keys["airbnb_checked"]), (98, lib.today()))
         self.assertTrue(60 < keys["drive_minutes"] <= 180)
         self.assertFalse((FOLDER / "candidates" / f"{self.slug}.md").exists())
+
+    def test_the_place_the_verifier_found_is_kept_on_the_record(self):
+        outside(self)
+        verify.verify(FOLDER)
+        keys = lib.read(FOLDER / "properties" / f"{self.slug}.md")[0]
+        self.assertEqual((keys["lat"], keys["lng"]), (LISTING["lat"], LISTING["lng"]))
 
     def test_a_house_on_airbnb_is_kept_and_says_so(self):
         outside(self, search=[{"url": "https://www.airbnb.com/rooms/123", "title": "The Mill House - Houses for Rent in Milltown", "description": "Entire home"}])
@@ -555,6 +591,15 @@ class Picks(unittest.TestCase):
         self.assertIn(quiet, [slug for slug, *_ in picks.houses()])
         self.assertEqual(picks.choose([(quiet, "Let by one family since 1979.")], date(2026, 12, 11)), 0)
         self.assertNotIn("price_from", session.state("robin")["display"]["picks"][quiet])  # absent, and the app says "no price stated"
+
+    def test_the_map_position_of_a_pick_reaches_the_app_with_the_home_it_starts_from(self):
+        at_map = verified("Map House", lat=41.9, lng=-74.2)
+        self.assertEqual(picks.choose([(at_map, "Let by one family since 1979.")], date(2026, 12, 11)), 0)
+        display = session.state("robin")["display"]
+        self.assertEqual((display["picks"][at_map]["lat"], display["picks"][at_map]["lng"]), (41.9, -74.2))
+        self.assertEqual(display["home"], {"lat": 40.68, "lng": -73.94})
+        self.assertEqual(picks.choose([(self.a, "Let by one family since 1979.")], date(2026, 12, 11)), 0)  # no place, no key
+        self.assertNotIn("lat", session.state("robin")["display"]["picks"][self.a])
 
     def test_a_reason_that_is_a_cliche_is_refused(self):
         self.assertEqual(picks.choose([(self.a, "A hidden gem nestled in the hills.")], date(2026, 12, 11)), 1)
@@ -928,6 +973,22 @@ class Front(unittest.TestCase):
         self.assertNotIn("client", self.states[user])
         self.assertEqual(self.ask("POST", "/v1/session", {"email": "robin@example.com", "password": "a new password"})[0], 401)
         self.assertEqual(self.accounts("list").stdout, "")
+
+    def test_an_address_a_person_adds_in_the_app_goes_to_their_own_crawl(self):
+        self.assertEqual(self.ask("POST", "/v1/places", {"url": "https://millhouse.example.org"})[0], 401)
+        _, robin, _ = self.ask("POST", "/v1/account", {"email": "robin@example.com", "password": "long enough", "app": True, "invite": self.invite()})
+        token = robin["token"]
+        self.assertEqual(self.ask("POST", "/v1/places", {"url": "https://millhouse.example.org"}, token=token)[0], 400)  # no region yet
+        fresh()  # this front writes the test home, where one region names one user: the account is linked to it
+        self.assertEqual(self.accounts("link", "robin@example.com", "robin").returncode, 0)
+        status, said, _ = self.ask("POST", "/v1/places", {"url": "https://www.millhouse.example.org/#top"}, token=token)
+        self.assertEqual((status, said), (202, {"status": "added", "url": "https://millhouse.example.org"}))
+        self.assertEqual(self.ask("POST", "/v1/places", {"url": "https://millhouse.example.org"}, token=token)[0], 200)  # waiting already
+        self.assertEqual(self.ask("POST", "/v1/places", {"url": "https://www.airbnb.com/rooms/1"}, token=token)[1]["error"],
+                         "That address is on airbnb.com, which is a platform or a directory. Send the house's own site.")
+        self.assertEqual([(keys["user"], keys["url"]) for _, keys in propose.waiting()], [("robin", "https://millhouse.example.org")])  # the account's own user
+        self.assertEqual(propose.take(), 1)
+        self.assertEqual(crawlqueue.pending(FOLDER), [("https://millhouse.example.org", "from the app")])
 
     def rpc(self, token, message, version=None, origin=None, method="POST"):
         """(status, the JSON of the answer or None, its headers) of one JSON-RPC message to /mcp."""

@@ -16,10 +16,11 @@ Everything is a plain file in my home. Scripts in this folder do what must be th
 - `picks/<month>.md`: the picks of one month, with why, and the response to each.
 - `stays/<weekend>-<slug>.md`: one stay that was booked, with the verdict after it.
 - `requests/<check-in>-<slug>.md`: a stay that another agent asked for through `bin/mcp`. Nothing is booked by it.
+- `proposals/<YYYYMMDD-HHMMSS>-<host>.md`: the address of a house a person typed into the app, with `url`, `user` and `at`. `propose.py` is the only writer, and only through `POST /v1/places`; `crawlqueue.py batch` takes them into the queue of that person's region first, so they reach the extractor within the half hour with the note `from the app`. No record is written here: the extractor still writes every record, and still quotes the page.
 - `BODY.md`: the taste. It is my memory, and the top of it is in every request.
 - `logs/fetch.jsonl`: every request a script made, one line each. `logs/pages/` keeps the pages `fetch_page.py` read.
 
-A property file has front matter with `name`, `town`, `drive_minutes`, `sleeps`, `kitchen`, `min_nights`, `price_from`, `booking_url`, `manager`, `source`, `trust_score`, `airbnb_checked` and `last_checked`, and two that are there only when they say something: `open` (the season) and `also_on_airbnb`. Its body has `## Description`, `## Photos` (a list of picture addresses) and `## Why it fits`. `property.py check <file>` says what is wrong with one.
+A property file has front matter with `name`, `town`, `drive_minutes`, `sleeps`, `kitchen`, `min_nights`, `price_from`, `booking_url`, `manager`, `source`, `trust_score`, `airbnb_checked` and `last_checked`, and ones that are there only when they say something: `open` (the season), `also_on_airbnb`, and `lat` with `lng` (the place on the map, which `verify.py` writes from the listing it found, the two always together). Its body has `## Description`, `## Photos` (a list of picture addresses) and `## Why it fits`. `property.py check <file>` says what is wrong with one.
 
 ## Rules
 - I never fetch an Airbnb page. The Airbnb check reads search results only, and `verify.py` does it.
@@ -80,7 +81,7 @@ The calendar event `picks` runs on the 1st of the month and gives me the houses 
 3. Up to three, and fewer when fewer clear the bar. Three that differ from each other are better than three of a kind, unless the responses say otherwise.
 4. `LOCALHOST_EVENT=picks skills/localhost/picks.py set <slug> "<why>" [<slug> "<why>"] [<slug> "<why>"]`, once. `--weekend YYYY-MM-DD` before the slugs names another Friday. The Friday the script chooses by itself is the first one two weeks out on which the person is not away, when their calendar is connected in the app; I name another only when the person asked for it. The script refuses a house that cannot be shown, and a line that is a cliche ("nestled", "hidden gem", "perfect for"): the line names a fact of this house, such as a price, a year, a distance or what is on the land.
 
-The display it sets is `{"month", "weekend", "nights", "picks": {<slug>: {name, town, drive_minutes, price_from, sleeps, photos, why, booking_url, ...}}}`, one key per property, in the session of the user that the region file names. Picks of earlier months stay there, so the app can show what was saved; the ones marked "not for me" leave.
+The display it sets is `{"month", "weekend", "nights", "home": {lat, lng}, "picks": {<slug>: {name, town, drive_minutes, price_from, sleeps, photos, why, booking_url, lat, lng, ...}}}`, one key per property, in the session of the user that the region file names. `home` is the home base of the region of the first pick, so the app can frame the picks and the drive from one place on its map; `lat` and `lng` on a pick are the house's own, and both are left out when the listing gave no place. Picks of earlier months stay there, so the app can show what was saved; the ones marked "not for me" leave.
 
 ## Learn
 The calendar event `feedback` gives me new responses and verdicts. The app writes them in `client` of the state, which starts no turn; `feedback.py sync` moves them into `picks/<month>.md` and `stays/`.

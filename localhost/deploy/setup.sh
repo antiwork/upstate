@@ -84,7 +84,7 @@ echo "4/6 the web build"
 docker run --rm --user "$OWNER" -e HOME=/tmp -e CI=1 -e EXPO_NO_TELEMETRY=1 -e EXPO_PUBLIC_API_URL= \
   -v "$REPO/app":/app -w /app node:22-slim \
   sh -c 'npm ci --silent --no-audit --no-fund && npx expo export --platform web >/dev/null'
-install -d -o "${OWNER%%:*}" -g "${OWNER##*:}" home/sessions home/logs home/requests
+install -d -o "${OWNER%%:*}" -g "${OWNER##*:}" home/sessions home/logs home/requests home/proposals
 
 echo "5/6 services"
 cat > /etc/systemd/system/localhost-agents.service <<UNIT
@@ -105,8 +105,9 @@ RestartSec=30
 [Install]
 WantedBy=multi-user.target
 UNIT
-# The server of the app can read the repository and write only the sessions, where the state is, the accounts, and
-# what MCP at /mcp writes: a booking request, and the log line of the push that tells the person about it.
+# The server of the app can read the repository and write only the sessions, where the state is, the accounts, the
+# proposals, an address a person adds in the app before the crawl takes it, and what MCP at /mcp writes: a booking
+# request, and the log line of the push that tells the person about it.
 cat > /etc/systemd/system/localhost-serve.service <<UNIT
 [Unit]
 Description=Localhost: mote serve and the front of the app
@@ -119,7 +120,8 @@ ExecStart=/usr/bin/docker run --rm --name localhost-serve --env-file /etc/localh
   -e FRONT_HOST=0.0.0.0 -e SITE=$SITE -e ACCOUNTS=/data/accounts.sqlite3 --user $OWNER -p 127.0.0.1:8080:8080 \\
   --cap-drop ALL --security-opt no-new-privileges \\
   -v $REPO:/repo:ro -v $REPO/home/sessions:/repo/home/sessions -v $REPO/home/requests:/repo/home/requests \\
-  -v $REPO/home/logs:/repo/home/logs -v /var/lib/localhost:/data \\
+  -v $REPO/home/logs:/repo/home/logs -v $REPO/home/proposals:/repo/home/proposals \\
+  -v /var/lib/localhost:/data \\
   localhost-agents sandbox/serve 8080
 ExecStop=/usr/bin/docker stop localhost-serve
 Restart=always

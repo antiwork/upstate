@@ -91,6 +91,8 @@ def card(slug, region, keys, body, why, friday, found=None):
             "name": keys["name"], "town": keys["town"], "region": region["folder"].name, "drive_minutes": keys["drive_minutes"],
             "sleeps": keys["sleeps"], "min_nights": keys["min_nights"], "manager": keys["manager"],
             "booking_url": keys["booking_url"], **({"also_on_airbnb": True} if keys.get("also_on_airbnb") else {}), "photos": [fetch_page.WIX.sub(r"\1", p) for p in lib.items(body, "Photos")][:PHOTOS], "why": why,
+            # Where the house is, when the verifier found it on the map: the app draws the picks on it.
+            **({k: keys[k] for k in ("lat", "lng")} if keys.get("lat") is not None and keys.get("lng") is not None else {}),
             # A price that is not stated is left out: the app then says so. A null would be dropped by the merge anyway.
             **({} if keys["price_from"] == schema.UNKNOWN else {"price_from": keys["price_from"]}),
             "description": lib.section(body, "Description")[:TEXT], "month": friday.strftime("%Y-%m"),
@@ -163,7 +165,12 @@ def choose(pairs, friday):
         said = ((now.get("client") or {}).get("responses") or {})
         gone = {slug: None for slug in (now.get("display") or {}).get("picks") or {}  # what was not wanted leaves the display
                 if (said.get(slug) or {}).get("response") == "not_for_me" and slug not in mine}
-        session.diff(user, {"month": month, "weekend": friday.isoformat(), "nights": nights, "picks": {**gone, **mine}})
+        # Where the person starts from, so the app can draw the picks and the drive from one place on its map.
+        folder = (lib.REGIONS / next(iter(mine.values()))["region"]) if mine else next(iter(lib.regions(user)), None)
+        home = lib.region(folder) if folder else None
+        session.diff(user, {"month": month, "weekend": friday.isoformat(), "nights": nights,
+                            **({"home": {"lat": home["home_lat"], "lng": home["home_lng"]}} if home else {}),
+                            "picks": {**gone, **mine}})
         names = ", ".join(c["name"] for c in mine.values())
         title = f"{len(mine)} pick{'s' if len(mine) != 1 else ''} for {span(friday, nights)}"
         print(f"{user}: {len(mine)} picks on the display. " + (push((now.get("client") or {}).get("push_token"), title, names) if mine else "no push: nothing cleared the bar"))

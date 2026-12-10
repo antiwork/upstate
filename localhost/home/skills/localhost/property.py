@@ -25,9 +25,9 @@ PROOF = 200  # the most characters of one quote: the shortest part of the page t
 # Money that is not dollars. The record holds dollars, so a page that prices in another money states no dollar price.
 FOREIGN = re.compile(r"[£€¥₹]|\b(?:CAD|AUD|NZD|EUR|GBP|CHF|SEK|NOK|DKK)\b|(?i:\b(?:CA|AU|NZ|HK|SG)\$)")
 VERIFIED = {"drive_minutes": int, "trust_score": int, "airbnb_checked": str}
-OPTIONAL = ("open", "also_on_airbnb")  # the season the site states, and what the Airbnb check found
+OPTIONAL = ("open", "also_on_airbnb", "lat", "lng")  # the season the site states, what the Airbnb check found, and the house on the map
 ORDER = ["name", "town", "drive_minutes", "sleeps", "kitchen", "min_nights", "price_from", "open", "booking_url", "manager", "source",
-         "trust_score", "also_on_airbnb", "airbnb_checked", "last_checked"]
+         "trust_score", "also_on_airbnb", "airbnb_checked", "lat", "lng", "last_checked"]
 
 
 def is_date(text):
@@ -71,6 +71,11 @@ def problems(keys, body, verified):
         out.append(f"`open` is {keys['open']!r}: `all year`, or the first and the last day of the season as `04-15 to 10-15`")
     if ok("trust_score") and not 0 <= keys["trust_score"] <= 100:
         out.append("`trust_score` is not between 0 and 100")
+    if keys.get("lat") is not None or keys.get("lng") is not None:  # the place on the map, which the app draws
+        if not (ok("lat") and ok("lng")):
+            out.append(f"`lat` and `lng` go together and are numbers, or neither is there: got {keys.get('lat')!r} and {keys.get('lng')!r}")
+        elif not (-90 <= keys["lat"] <= 90 and -180 <= keys["lng"] <= 180):
+            out.append(f"`lat` {keys['lat']} and `lng` {keys['lng']} are not a place on the map")
     if len(lib.section(body, "Description")) < 40:
         out.append("the body has no `## Description` of 40 characters or more")
     photos = lib.items(body, "Photos")

@@ -81,7 +81,8 @@ def judge(keys, region):
     if lib.too_far(minutes, region):
         return None, f"{minutes} minutes away"
     keys = {k: v for k, v in keys.items() if k != "also_on_airbnb"}
-    return {**keys, "drive_minutes": minutes, "trust_score": score, **({"also_on_airbnb": True} if there else {}), "airbnb_checked": lib.today()}, ""
+    return {**keys, "drive_minutes": minutes, "trust_score": score, "lat": where["lat"], "lng": where["lng"],
+            **({"also_on_airbnb": True} if there else {}), "airbnb_checked": lib.today()}, ""
 
 
 def verify(folder):

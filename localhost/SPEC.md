@@ -26,7 +26,8 @@ Name: Localhost. Domain: iocaihost.com, which reads as "localhost" when the i's 
 | One region, defined as a folder | Open-ended search across the whole web |
 | Regional index of direct-booking stays | Host accounts, listings or onboarding |
 | Three monthly picks with push delivery | Payments, booking or calendar sync |
-| Signed out, a welcome page with a waitlist; behind sign-in, three screens (Picks, Property, Saved) and an Account page | Reviews, messaging, maps |
+| Signed out, a welcome page with a waitlist; behind sign-in, three screens (Picks, Property, Saved) and an Account page | Reviews, messaging |
+| The Picks feed as cards or as a map, and a button on it that sends the address of a house the person knows into that region's crawl queue | Maps through a map library, a key or a new dependency |
 | Feedback that shapes the next picks | Subscriptions or referral deals |
 | Only houses that are not listed on Airbnb | Fetching or scraping Airbnb pages |
 

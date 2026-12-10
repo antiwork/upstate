@@ -38,8 +38,10 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "home" / "skills" / "localhost"))
 import auth  # noqa: E402
 import gcal  # noqa: E402
+import propose  # noqa: E402
 from auth import Refused  # noqa: E402
 
 DIST = Path(os.environ.get("APP_DIST") or Path(__file__).resolve().parent.parent / "app" / "dist").resolve()
@@ -387,6 +389,20 @@ class Front(BaseHTTPRequestHandler):
             AGENTS.release()
         return self.give(200, reply)
 
+    def places(self):  # POST /v1/places: an address from a person, on its way to the crawl queue of their region
+        given = self.fields()
+        account = self.account()
+        try:
+            how, said = propose.add(account["user"], given.get("url"))
+        except OSError:
+            traceback.print_exc()
+            raise Refused(503, "The address could not be kept. Try again.") from None
+        if how == "refused":
+            raise Refused(400, said)
+        if how == "full":
+            raise Refused(429, said)
+        return self.give(200 if how == "known" else 202, {"status": how, "url": said})
+
     def file(self):
         path = (DIST / self.path.split("?")[0].lstrip("/")).resolve()
         if DIST not in path.parents and path != DIST:
@@ -407,7 +423,8 @@ API = {("POST", "/v1/account"): Front.join, ("GET", "/v1/account"): Front.me, ("
        ("POST", "/v1/session/challenge"): Front.challenge, ("POST", "/v1/session/passkey"): Front.sign_in_with_passkey,
        ("POST", "/v1/passkeys/challenge"): Front.key_options, ("POST", "/v1/passkeys"): Front.add_key,
        ("POST", "/v1/waitlist"): Front.wait, ("POST", "/v1/tokens"): Front.make_token,
-       ("POST", "/v1/calendar"): Front.connect, ("DELETE", "/v1/calendar"): Front.disconnect}
+       ("POST", "/v1/calendar"): Front.connect, ("DELETE", "/v1/calendar"): Front.disconnect,
+       ("POST", "/v1/places"): Front.places}
 
 
 def main(argv):

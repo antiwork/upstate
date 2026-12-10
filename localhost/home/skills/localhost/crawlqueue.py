@@ -115,9 +115,14 @@ def offer(folder, n):
 
 def main(argv):
     if argv[:1] == ["batch"]:
-        for folder in lib.regions():
-            for url, note in offer(folder, int(argv[1]) if len(argv) > 1 else 5):
-                print(f"{folder.name} | {url} | {note}")
+        import propose  # here, not at the top: propose imports this module
+        taken = propose.take()
+        rows = [f"{folder.name} | {url} | {note}" for folder in lib.regions()
+                for url, note in offer(folder, int(argv[1]) if len(argv) > 1 else 5)]
+        if rows:  # no output at all when there is nothing to do, so the calendar event calls no model
+            if taken:
+                print(f"{taken} addresses a person added in the app")
+            print("\n".join(rows))
         return 0
     if len(argv) < 2:
         print(__doc__)

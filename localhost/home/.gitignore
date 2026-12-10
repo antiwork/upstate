@@ -1,4 +1,6 @@
 sessions/
+requests/
+proposals/
 spill/
 logs/
 *.env
